@@ -48,6 +48,9 @@ Everything lives in [`include/config.h`](include/config.h):
 | `DEFAULT_TOTAL_STEPS` | `20000` | Travel used until the first calibration |
 | `MOTOR_MAX_SPEED` / `MOTOR_ACCELERATION` | `800` / `400` | Speed in half-steps/s |
 | `CONFIG_AP_NAME` / `CONFIG_AP_PASSWORD` | `Curtain-Setup` / `curtain123` | Network used to set up WiFi |
+| `CPU_FREQ_MHZ` | `80` | CPU clock; 80 MHz is the lowest that keeps WiFi working |
+| `WIFI_POWER_SAVE` | `WIFI_PS_MIN_MODEM` | WiFi modem sleep mode (see Power consumption) |
+| `IDLE_LOOP_DELAY_MS` | `10` | How long the main loop idles between checks while stopped |
 
 ## Flashing
 
@@ -96,6 +99,25 @@ The ESP32 answers at `http://<esp32-ip>/` (the IP is printed on the serial monit
 | `/open`, `/close`, `/stop` | Manual commands |
 | `/steps?value=12345` | Sets the travel without calibrating |
 | `/steps?value=12345&position=closed` | Sets the travel and where the curtain is now (`open` or `closed`) |
+
+## Power consumption
+
+The firmware is tuned for battery use:
+
+- Motor coils are switched off whenever the motor is stopped.
+- Bluetooth is shut down and its memory released.
+- The CPU runs at 80 MHz instead of 240 MHz.
+- WiFi uses modem sleep: the radio sleeps between router beacons.
+- The main loop idles while the motor is stopped, and the LED stays off.
+
+Even so, Alexa needs the ESP32 connected to WiFi at all times, so expect an
+average of roughly 20–40 mA (more on a DevKit board, whose power LED, USB-serial
+chip and voltage regulator draw a few mA on their own). That is days, not months,
+on typical batteries. Each open or close costs little in comparison: the motor
+draws about 240 mA for the length of the move.
+
+`WIFI_PS_MAX_MODEM` saves a bit more but may make Alexa discovery and commands
+slow or unreliable; test it before relying on it.
 
 ## Known limitations
 

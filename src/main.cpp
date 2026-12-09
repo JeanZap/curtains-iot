@@ -10,6 +10,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
+#include <esp_bt.h>
 
 #include "config.h"
 
@@ -243,9 +244,15 @@ void setupHttp() {
 // ---------------------------------------------------------------------
 
 void setup() {
+  // Power saving: lower CPU clock and fully shut down Bluetooth (unused).
+  setCpuFrequencyMhz(CPU_FREQ_MHZ);
+  btStop();
+  esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
+
   Serial.begin(115200);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   pinMode(PIN_LED, OUTPUT);
+  digitalWrite(PIN_LED, LOW);
 
   stepper.setMaxSpeed(MOTOR_MAX_SPEED);
   stepper.setAcceleration(MOTOR_ACCELERATION);
@@ -259,7 +266,7 @@ void setup() {
     Serial.println("[wifi] not connected, restarting");
     ESP.restart();
   }
-  WiFi.setSleep(false);  // faster response to Alexa
+  WiFi.setSleep(WIFI_POWER_SAVE);  // modem sleep between beacons
   Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
 
   setupHttp();
@@ -306,4 +313,8 @@ void loop() {
 
   handleButton();
   espalexa.loop();
+
+  // While stopped, yield so the CPU can idle. Never while the motor runs:
+  // it needs run()/runSpeed() called as often as possible.
+  if (mode == Mode::Idle) delay(IDLE_LOOP_DELAY_MS);
 }

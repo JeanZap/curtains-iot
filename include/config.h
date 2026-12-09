@@ -59,3 +59,21 @@
 
 // Holding the button this long (ms) erases saved WiFi and reopens the portal.
 #define WIFI_RESET_HOLD_MS 10000
+
+// ---------------------------------------------------------------------
+//  Power saving (battery operation)
+// ---------------------------------------------------------------------
+
+// CPU clock in MHz. 80 is the lowest that keeps WiFi working.
+#define CPU_FREQ_MHZ 80
+
+// WiFi power save mode:
+//   WIFI_PS_NONE      - radio always on (fastest, highest draw)
+//   WIFI_PS_MIN_MODEM - radio sleeps between router beacons (default)
+//   WIFI_PS_MAX_MODEM - sleeps longer; lowest draw, but Alexa discovery and
+//                       commands may get slow or flaky
+#define WIFI_POWER_SAVE WIFI_PS_MIN_MODEM
+
+// How long loop() yields to the idle task (ms) when the motor is stopped.
+// Lets the CPU halt between checks instead of spinning.
+#define IDLE_LOOP_DELAY_MS 10
