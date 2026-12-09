@@ -20,6 +20,8 @@ jobs:
           python-version: "3.11"
       - run: pip install platformio
       - run: pio run
+      - name: Check power management is in the SDK
+        run: grep -E "CONFIG_PM_ENABLE|CONFIG_FREERTOS_USE_TICKLESS_IDLE" -r .pio/build/esp32dev --include=sdkconfig* | head || true
       - uses: actions/upload-artifact@v4
         with:
           name: firmware

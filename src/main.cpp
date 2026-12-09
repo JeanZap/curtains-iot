@@ -11,6 +11,7 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <esp_bt.h>
+#include <esp_pm.h>
 
 #include "config.h"
 
@@ -36,6 +37,41 @@ EspalexaDevice *alexaDevice = nullptr;
 Mode mode = Mode::Idle;
 long totalSteps = DEFAULT_TOTAL_STEPS;
 int calibrationDir = 1;  // +1 = opening, -1 = closing
+
+// ---------------------------------------------------------------------
+//  Power management
+// ---------------------------------------------------------------------
+// With automatic light sleep the chip sleeps whenever every task is idle.
+// The motor needs steady step timing, so a lock blocks light sleep (and
+// frequency scaling) for as long as it runs.
+
+esp_pm_lock_handle_t motorPmLock = nullptr;
+bool motorPmLockHeld = false;
+
+void setupPowerManagement() {
+#if ENABLE_LIGHT_SLEEP
+  esp_pm_config_t pm = {};
+  pm.max_freq_mhz = CPU_FREQ_MHZ;
+  pm.min_freq_mhz = CPU_MIN_FREQ_MHZ;
+  pm.light_sleep_enable = true;
+  esp_err_t err = esp_pm_configure(&pm);
+  if (err == ESP_OK) {
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "motor", &motorPmLock);
+    Serial.println("[power] automatic light sleep on");
+  } else {
+    Serial.printf("[power] light sleep unavailable (%s)\n", esp_err_to_name(err));
+  }
+#endif
+}
+
+void setMode(Mode m) {
+  mode = m;
+  bool needAwake = m != Mode::Idle;
+  if (!motorPmLock || needAwake == motorPmLockHeld) return;
+  if (needAwake) esp_pm_lock_acquire(motorPmLock);
+  else esp_pm_lock_release(motorPmLock);
+  motorPmLockHeld = needAwake;
+}
 
 // ---------------------------------------------------------------------
 //  Persistence (NVS)
@@ -78,7 +114,7 @@ void moveTo(long target) {
   Serial.printf("[motor] moving from %ld to %ld\n", stepper.currentPosition(), target);
   stepper.enableOutputs();
   stepper.moveTo(target);
-  mode = Mode::Moving;
+  setMode(Mode::Moving);
 }
 
 void openCurtain() { moveTo(totalSteps); }
@@ -88,7 +124,7 @@ void closeCurtain() { moveTo(0); }
 void stopMotor() {
   stepper.setCurrentPosition(stepper.currentPosition());  // clears speed and target
   stepper.disableOutputs();
-  mode = Mode::Idle;
+  setMode(Mode::Idle);
   savePosition();
   syncAlexa();
   Serial.printf("[motor] stopped at %ld\n", stepper.currentPosition());
@@ -108,7 +144,7 @@ void startCalibration() {
   calibrationStart = stepper.currentPosition();
   stepper.enableOutputs();
   stepper.setSpeed(calibrationDir * MOTOR_MAX_SPEED);
-  mode = Mode::Calibrating;
+  setMode(Mode::Calibrating);
   Serial.printf("[calibration] started, %s. Press the button again at the end of travel.\n",
                 calibrationDir > 0 ? "opening" : "closing");
 }
@@ -116,7 +152,7 @@ void startCalibration() {
 void finishCalibration() {
   long counted = labs(stepper.currentPosition() - calibrationStart);
   stepper.disableOutputs();
-  mode = Mode::Idle;
+  setMode(Mode::Idle);
   digitalWrite(PIN_LED, LOW);
 
   if (counted < 100) {
@@ -245,7 +281,9 @@ void setupHttp() {
 
 void setup() {
   // Power saving: lower CPU clock and fully shut down Bluetooth (unused).
-  setCpuFrequencyMhz(CPU_FREQ_MHZ);
+#if !ENABLE_LIGHT_SLEEP
+  setCpuFrequencyMhz(CPU_FREQ_MHZ);  // otherwise frequency scaling handles it
+#endif
   btStop();
   esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
 
@@ -266,7 +304,8 @@ void setup() {
     Serial.println("[wifi] not connected, restarting");
     ESP.restart();
   }
-  WiFi.setSleep(WIFI_POWER_SAVE);  // modem sleep between beacons
+  WiFi.setSleep(WIFI_POWER_SAVE);  // modem sleep between beacons (light sleep needs it)
+  setupPowerManagement();
   Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
 
   setupHttp();
@@ -290,7 +329,7 @@ void loop() {
     case Mode::Moving:
       if (!stepper.run()) {  // reached the target
         stepper.disableOutputs();
-        mode = Mode::Idle;
+        setMode(Mode::Idle);
         savePosition();
         syncAlexa();
         Serial.printf("[motor] arrived at %ld\n", stepper.currentPosition());
@@ -314,7 +353,7 @@ void loop() {
   handleButton();
   espalexa.loop();
 
-  // While stopped, yield so the CPU can idle. Never while the motor runs:
-  // it needs run()/runSpeed() called as often as possible.
+  // While stopped, yield so the CPU can idle (or light sleep). Never while the
+  // motor runs: it needs run()/runSpeed() called as often as possible.
   if (mode == Mode::Idle) delay(IDLE_LOOP_DELAY_MS);
 }

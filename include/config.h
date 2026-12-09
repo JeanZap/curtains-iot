@@ -64,7 +64,7 @@
 //  Power saving (battery operation)
 // ---------------------------------------------------------------------
 
-// CPU clock in MHz. 80 is the lowest that keeps WiFi working.
+// CPU clock in MHz while working. 80 is the lowest that keeps WiFi working.
 #define CPU_FREQ_MHZ 80
 
 // WiFi power save mode:
@@ -74,6 +74,16 @@
 //                       commands may get slow or flaky
 #define WIFI_POWER_SAVE WIFI_PS_MIN_MODEM
 
-// How long loop() yields to the idle task (ms) when the motor is stopped.
-// Lets the CPU halt between checks instead of spinning.
-#define IDLE_LOOP_DELAY_MS 10
+// Automatic light sleep: while the motor is stopped the CPU sleeps between
+// WiFi beacons and wakes for button checks and network traffic. Cuts the
+// average draw a lot, but Alexa commands may take a moment longer and
+// discovery can need a retry. Needs the custom SDK build in platformio.ini.
+#define ENABLE_LIGHT_SLEEP true
+
+// Lowest CPU clock (MHz) used by automatic frequency scaling. 40 = crystal.
+#define CPU_MIN_FREQ_MHZ 40
+
+// How long loop() sleeps between checks (ms) when the motor is stopped.
+// This is also how often the button is polled. Longer means deeper savings
+// with light sleep, but a slower response to the button.
+#define IDLE_LOOP_DELAY_MS 100
