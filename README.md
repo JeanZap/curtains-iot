@@ -20,6 +20,22 @@ top of on/off. In the Alexa app you can change the device type to "Plug" or
 "Switch" if you prefer that icon, and create routines such as
 "Alexa, open the curtain" → turn on Curtain.
 
+## 3D-printed parts
+
+The mechanical parts come from the
+[Alexa Curtain Control System](https://www.thingiverse.com/thing:3174263) on
+Thingiverse by DIY Machines (build guide on
+[Instructables](https://www.instructables.com/Alexa-Curtain-Control-System-3D-Printable-and-Low-),
+original firmware on [GitHub](https://github.com/DIY-Machines/alexa-cutrain-control)).
+A printed housing clamps to the curtain pole and holds the motor; a printed
+spindle on the motor shaft winds one line and unwinds the other, so the two
+curtain halves are pulled open or closed together.
+
+Note: the original design is built around a NEMA 17 stepper (A4988 driver),
+and the housing has the NEMA 17 mounting pattern. Fitting the 28BYJ-48 used
+here may need an adapter or a modified housing, and the spindle bore may need
+adjusting for the 28BYJ-48's flatted 5 mm shaft.
+
 ## Wiring
 
 | ESP32 | To |
