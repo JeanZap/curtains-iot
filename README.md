@@ -1,102 +1,104 @@
-# Cortina automatizada com Alexa
+# Alexa-controlled curtain
 
-Firmware para ESP32 (DevKit de 30 pinos) que abre e fecha uma cortina com um
-motor de passo 28BYJ-48 e driver ULN2003, controlado pela Alexa.
+Firmware for an ESP32 (30-pin DevKit) that opens and closes a curtain with a
+28BYJ-48 stepper motor and ULN2003 driver, controlled by Alexa.
 
-- **"Alexa, ligar cortina"** abre; **"Alexa, desligar cortina"** fecha.
-- **"Alexa, definir cortina para 50%"** deixa meio aberta.
-- Um feature toggle (`INVERT_ON_OFF`) inverte ligar/desligar.
-- O curso (quantidade de passos) é calibrado com um botão e fica salvo na
-  memória do ESP32, junto com a posição atual. Sobrevive a quedas de energia.
+- **"Alexa, turn on curtain"** opens it; **"Alexa, turn off curtain"** closes it.
+- **"Alexa, set curtain to 50%"** opens it halfway.
+- A feature toggle (`INVERT_ON_OFF`) swaps on and off.
+- The travel (number of steps) is calibrated with a button and saved in the
+  ESP32's flash, together with the current position, so it survives power loss.
 
-## Como a Alexa enxerga o dispositivo
+## How Alexa sees the device
 
-Usamos a biblioteca [Espalexa](https://github.com/Aircoookie/Espalexa), que
-faz o ESP32 se passar por uma lâmpada Philips Hue na rede local. Não precisa
-de conta, nuvem nem skill: basta o Echo estar na mesma rede WiFi.
+The firmware uses [Espalexa](https://github.com/Aircoookie/Espalexa), which
+makes the ESP32 pose as a Philips Hue bulb on the local network. No account,
+cloud or skill is needed: the Echo only has to be on the same WiFi network.
 
-Por ser uma "lâmpada dimerizável", além de ligar/desligar dá para usar a
-porcentagem como abertura parcial. No app Alexa você pode trocar o tipo do
-dispositivo para "Tomada" ou "Interruptor" se preferir o ícone, e também criar
-rotinas como "Alexa, abrir cortina" → ligar Cortina.
+Because it is a dimmable "light", the percentage works as a partial opening on
+top of on/off. In the Alexa app you can change the device type to "Plug" or
+"Switch" if you prefer that icon, and create routines such as
+"Alexa, open the curtain" → turn on Curtain.
 
-## Ligações
+## Wiring
 
-| ESP32 | Destino |
-|-------|---------|
+| ESP32 | To |
+|-------|----|
 | GPIO 26 | ULN2003 IN1 |
 | GPIO 25 | ULN2003 IN2 |
 | GPIO 33 | ULN2003 IN3 |
 | GPIO 32 | ULN2003 IN4 |
 | VIN (5 V) | ULN2003 + |
 | GND | ULN2003 − |
-| GPIO 27 | Botão de calibração (outro lado do botão no GND) |
-| GPIO 2 | LED azul da placa (pisca durante a calibração) |
+| GPIO 27 | Calibration button (other side of the button to GND) |
+| GPIO 2 | On-board blue LED (blinks during calibration) |
 
-Os pinos ficam em `include/config.h`. Se a fonte USB não aguentar o motor,
-alimente o ULN2003 com uma fonte de 5 V separada e una os GNDs.
+Pins are set in `include/config.h`. If USB power can't drive the motor, power
+the ULN2003 from a separate 5 V supply and join the grounds.
 
-## Configuração
+## Configuration
 
-Tudo fica em [`include/config.h`](include/config.h):
+Everything lives in [`include/config.h`](include/config.h):
 
-| Opção | Padrão | O que faz |
-|-------|--------|-----------|
-| `ALEXA_DEVICE_NAME` | `"Cortina"` | Nome falado para a Alexa |
-| `INVERT_ON_OFF` | `false` | `true` faz "ligar" fechar e "desligar" abrir |
-| `INVERT_MOTOR_DIRECTION` | `false` | Troca o sentido de giro, se a cortina andar ao contrário |
-| `DEFAULT_TOTAL_STEPS` | `20000` | Curso usado até a primeira calibração |
-| `MOTOR_MAX_SPEED` / `MOTOR_ACCELERATION` | `800` / `400` | Velocidade em meio-passos/s |
-| `CONFIG_AP_NAME` / `CONFIG_AP_PASSWORD` | `Cortina-Setup` / `cortina123` | Rede para configurar o WiFi |
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `ALEXA_DEVICE_NAME` | `"Cortina"` | Name you say to Alexa |
+| `INVERT_ON_OFF` | `false` | `true` makes "on" close and "off" open |
+| `INVERT_MOTOR_DIRECTION` | `false` | Reverses rotation if the curtain moves the wrong way |
+| `DEFAULT_TOTAL_STEPS` | `20000` | Travel used until the first calibration |
+| `MOTOR_MAX_SPEED` / `MOTOR_ACCELERATION` | `800` / `400` | Speed in half-steps/s |
+| `CONFIG_AP_NAME` / `CONFIG_AP_PASSWORD` | `Curtain-Setup` / `curtain123` | Network used to set up WiFi |
 
-## Gravando
+## Flashing
 
-Com o [PlatformIO](https://platformio.org/) instalado (extensão do VS Code ou CLI):
+With [PlatformIO](https://platformio.org/) installed (VS Code extension or CLI):
 
 ```sh
 pio run -t upload
 pio device monitor
 ```
 
-A cada push o GitHub Actions compila o firmware e deixa o `firmware.bin`
-disponível como artefato.
+On every push, GitHub Actions builds the firmware and uploads `firmware.bin`
+as a build artifact.
 
-## Primeiro uso
+## First use
 
-1. **WiFi:** na primeira vez o ESP32 cria a rede `Cortina-Setup` (senha
-   `cortina123`). Conecte pelo celular, escolha sua rede e digite a senha.
-2. **Alexa:** diga "Alexa, descobrir dispositivos" (ou use o app). Deve
-   aparecer "Cortina".
-3. **Calibração:** veja abaixo.
+1. **WiFi:** on first boot the ESP32 creates the `Curtain-Setup` network
+   (password `curtain123`). Connect from your phone, pick your network and
+   enter its password.
+2. **Alexa:** say "Alexa, discover devices" (or use the app). The curtain
+   should show up under the name from `ALEXA_DEVICE_NAME`.
+3. **Calibration:** see below.
 
-## Calibração com o botão
+## Calibrating with the button
 
-1. Deixe a cortina totalmente **fechada** (ou totalmente aberta).
-2. Toque no botão. O LED pisca e o motor anda para o lado oposto ao último
-   estado salvo (se estava mais para fechada, abre; se mais para aberta, fecha).
-3. Quando a cortina chegar ao fim, toque no botão de novo. Os passos
-   contados viram o novo curso e a posição é salva.
+1. Put the curtain fully **closed** (or fully open).
+2. Press the button. The LED blinks and the motor runs toward the side
+   opposite the last saved state (if it was mostly closed, it opens; if mostly
+   open, it closes).
+3. When the curtain reaches the end, press the button again. The counted
+   steps become the new travel and the position is saved.
 
-Outros usos do botão:
+Other button uses:
 
-- Tocar com o motor andando para a cortina onde ela estiver.
-- Segurar por 10 segundos apaga o WiFi salvo e reabre a rede `Cortina-Setup`.
+- Pressing while the motor runs stops the curtain where it is.
+- Holding for 10 seconds erases saved WiFi and reopens `Curtain-Setup`.
 
-Na primeira vez a posição salva é "fechada", então a calibração vai abrir.
+On first boot the saved position is "closed", so calibration will open.
 
-## Ajustando pelo navegador
+## Browser controls
 
-O ESP32 responde em `http://<ip-do-esp32>/` (o IP aparece no monitor serial):
+The ESP32 answers at `http://<esp32-ip>/` (the IP is printed on the serial monitor):
 
-| Endereço | O que faz |
-|----------|-----------|
-| `/status` | Estado atual em JSON |
-| `/abrir`, `/fechar`, `/parar` | Comandos manuais |
-| `/passos?valor=12345` | Define o curso sem calibrar |
-| `/passos?valor=12345&posicao=fechada` | Define o curso e diz onde a cortina está agora (`aberta` ou `fechada`) |
+| Path | What it does |
+|------|--------------|
+| `/status` | Current state as JSON |
+| `/open`, `/close`, `/stop` | Manual commands |
+| `/steps?value=12345` | Sets the travel without calibrating |
+| `/steps?value=12345&position=closed` | Sets the travel and where the curtain is now (`open` or `closed`) |
 
-## Limitações conhecidas
+## Known limitations
 
-- O 28BYJ-48 não tem sensor de fim de curso: se a energia cair com o motor
-  andando, a posição salva é a do início do movimento. Nesse caso recalibre.
-- A Alexa precisa estar na mesma rede local que o ESP32.
+- The 28BYJ-48 has no end-stop sensor: if power drops while the motor is
+  running, the saved position is where the move started. Recalibrate then.
+- Alexa must be on the same local network as the ESP32.

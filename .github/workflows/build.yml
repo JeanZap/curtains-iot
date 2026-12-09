@@ -1,4 +1,4 @@
-name: Compilar firmware
+name: Build firmware
 
 on:
   push:

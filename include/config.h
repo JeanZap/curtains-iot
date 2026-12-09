@@ -1,60 +1,61 @@
 #pragma once
 
 // =====================================================================
-//  Configuração da cortina. Ajuste aqui e grave o firmware novamente.
+//  Curtain configuration. Change values here and flash the firmware again.
 // =====================================================================
 
-// Nome do dispositivo como aparece na Alexa ("Alexa, ligar cortina").
+// Device name as Alexa hears it ("Alexa, turn on <name>").
+// Use a word that matches your Alexa language.
 #define ALEXA_DEVICE_NAME "Cortina"
 
-// Nome da rede WiFi temporária criada para configurar o WiFi (WiFiManager).
-#define CONFIG_AP_NAME "Cortina-Setup"
-// Senha dessa rede temporária (mínimo 8 caracteres; "" deixa aberta).
-#define CONFIG_AP_PASSWORD "cortina123"
+// Temporary WiFi network created to set up WiFi (WiFiManager).
+#define CONFIG_AP_NAME "Curtain-Setup"
+// Password for that network (at least 8 characters; "" leaves it open).
+#define CONFIG_AP_PASSWORD "curtain123"
 
 // ---------------------------------------------------------------------
 //  Feature toggles
 // ---------------------------------------------------------------------
 
-// false: "ligar" ABRE e "desligar" FECHA.
-// true : "ligar" FECHA e "desligar" ABRE.
+// false: "turn on" OPENS and "turn off" CLOSES.
+// true : "turn on" CLOSES and "turn off" OPENS.
 #define INVERT_ON_OFF false
 
-// Sentido físico do motor. Se a cortina andar ao contrário (fechar quando
-// deveria abrir), troque para true em vez de mexer nos fios.
+// Physical motor direction. If the curtain moves the wrong way (closes
+// when it should open), set this to true instead of rewiring.
 #define INVERT_MOTOR_DIRECTION false
 
 // ---------------------------------------------------------------------
 //  Motor (28BYJ-48 + ULN2003)
 // ---------------------------------------------------------------------
 
-// Pinos do ESP32 ligados a IN1..IN4 do ULN2003.
+// ESP32 pins wired to IN1..IN4 on the ULN2003.
 #define PIN_IN1 26
 #define PIN_IN2 25
 #define PIN_IN3 33
 #define PIN_IN4 32
 
-// Quantidade de passos (meio-passo) entre totalmente aberta e totalmente
-// fechada. Usado até a primeira calibração; depois vale o valor salvo.
-// Referência: 1 volta do 28BYJ-48 ~= 4096 meio-passos.
+// Number of half-steps between fully open and fully closed. Used until
+// the first calibration; after that the saved value wins.
+// Reference: one 28BYJ-48 revolution is about 4096 half-steps.
 #define DEFAULT_TOTAL_STEPS 20000
 
-// Velocidade e aceleração em passos/segundo. O 28BYJ-48 em 5 V costuma
-// perder passos acima de ~1000 passos/s em meio-passo.
+// Speed and acceleration in steps/second. A 28BYJ-48 at 5 V tends to
+// skip steps above ~1000 half-steps/s.
 #define MOTOR_MAX_SPEED 800.0
 #define MOTOR_ACCELERATION 400.0
 
-// Limite de segurança da calibração: para sozinho se passar disto.
+// Calibration safety limit: stops by itself past this many steps.
 #define CALIBRATION_MAX_STEPS 400000
 
 // ---------------------------------------------------------------------
-//  Botão de calibração e LED
+//  Calibration button and LED
 // ---------------------------------------------------------------------
 
-// Botão entre o pino e o GND (usa o pull-up interno).
+// Button between this pin and GND (uses the internal pull-up).
 #define PIN_BUTTON 27
-// LED azul da placa: pisca durante a calibração.
+// On-board blue LED: blinks during calibration.
 #define PIN_LED 2
 
-// Segurar o botão por este tempo (ms) apaga o WiFi salvo e reabre o portal.
+// Holding the button this long (ms) erases saved WiFi and reopens the portal.
 #define WIFI_RESET_HOLD_MS 10000

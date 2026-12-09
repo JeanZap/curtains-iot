@@ -1,7 +1,7 @@
-// Cortina automatizada: ESP32 + 28BYJ-48/ULN2003, controlada pela Alexa.
+// Automated curtain: ESP32 + 28BYJ-48/ULN2003, controlled by Alexa.
 //
-// Convenção interna: posição 0 = totalmente FECHADA,
-//                    posição totalSteps = totalmente ABERTA.
+// Internal convention: position 0 = fully CLOSED,
+//                      position totalSteps = fully OPEN.
 
 #include <Arduino.h>
 #include <AccelStepper.h>
@@ -14,13 +14,13 @@
 #include "config.h"
 
 // ---------------------------------------------------------------------
-//  Estado
+//  State
 // ---------------------------------------------------------------------
 
 enum class Mode { Idle, Moving, Calibrating };
 
-// A ordem IN1-IN3-IN2-IN4 é a sequência correta do 28BYJ-48 no
-// AccelStepper. Inverter a ordem dos pinos inverte o sentido de giro.
+// IN1-IN3-IN2-IN4 is the correct 28BYJ-48 sequence for AccelStepper.
+// Reversing the pin order reverses the rotation direction.
 #if INVERT_MOTOR_DIRECTION
 AccelStepper stepper(AccelStepper::HALF4WIRE, PIN_IN4, PIN_IN2, PIN_IN3, PIN_IN1);
 #else
@@ -34,29 +34,29 @@ EspalexaDevice *alexaDevice = nullptr;
 
 Mode mode = Mode::Idle;
 long totalSteps = DEFAULT_TOTAL_STEPS;
-int calibrationDir = 1;  // +1 = abrindo, -1 = fechando
+int calibrationDir = 1;  // +1 = opening, -1 = closing
 
 // ---------------------------------------------------------------------
-//  Persistência (NVS)
+//  Persistence (NVS)
 // ---------------------------------------------------------------------
 
 void saveTotalSteps() { prefs.putLong("total", totalSteps); }
 void savePosition() { prefs.putLong("pos", stepper.currentPosition()); }
 
 void loadState() {
-  prefs.begin("cortina", false);
+  prefs.begin("curtain", false);
   totalSteps = prefs.getLong("total", DEFAULT_TOTAL_STEPS);
   if (totalSteps <= 0) totalSteps = DEFAULT_TOTAL_STEPS;
   long pos = constrain((long)prefs.getLong("pos", 0), 0L, totalSteps);
   stepper.setCurrentPosition(pos);
-  Serial.printf("[estado] passos totais=%ld posicao=%ld\n", totalSteps, pos);
+  Serial.printf("[state] total steps=%ld position=%ld\n", totalSteps, pos);
 }
 
 // ---------------------------------------------------------------------
 //  Motor
 // ---------------------------------------------------------------------
 
-// Fração aberta (0.0 = fechada, 1.0 = aberta) <-> valor da Alexa (0..255).
+// Open fraction (0.0 = closed, 1.0 = open) <-> Alexa value (0..255).
 uint8_t alexaValueForPosition(long pos) {
   float openFraction = (float)pos / (float)totalSteps;
   float onFraction = INVERT_ON_OFF ? 1.0f - openFraction : openFraction;
@@ -69,12 +69,12 @@ void syncAlexa() {
 
 void moveTo(long target) {
   if (mode == Mode::Calibrating) {
-    Serial.println("[motor] ignorado: calibracao em andamento");
+    Serial.println("[motor] ignored: calibration in progress");
     return;
   }
   target = constrain(target, 0L, totalSteps);
   if (target == stepper.currentPosition()) return;
-  Serial.printf("[motor] indo de %ld para %ld\n", stepper.currentPosition(), target);
+  Serial.printf("[motor] moving from %ld to %ld\n", stepper.currentPosition(), target);
   stepper.enableOutputs();
   stepper.moveTo(target);
   mode = Mode::Moving;
@@ -83,22 +83,22 @@ void moveTo(long target) {
 void openCurtain() { moveTo(totalSteps); }
 void closeCurtain() { moveTo(0); }
 
-// Para o motor onde estiver e salva a posição.
+// Stops the motor wherever it is and saves the position.
 void stopMotor() {
-  stepper.setCurrentPosition(stepper.currentPosition());  // zera velocidade/alvo
+  stepper.setCurrentPosition(stepper.currentPosition());  // clears speed and target
   stepper.disableOutputs();
   mode = Mode::Idle;
   savePosition();
   syncAlexa();
-  Serial.printf("[motor] parado em %ld\n", stepper.currentPosition());
+  Serial.printf("[motor] stopped at %ld\n", stepper.currentPosition());
 }
 
 // ---------------------------------------------------------------------
-//  Calibração
+//  Calibration
 // ---------------------------------------------------------------------
-// 1º toque no botão: o motor anda até o lado oposto ao estado atual
-//    (se está mais para aberta, fecha; se está mais para fechada, abre).
-// 2º toque: para, e os passos contados viram o novo curso total.
+// 1st button press: the motor runs toward the side opposite the current
+//    state (if mostly open, it closes; if mostly closed, it opens).
+// 2nd press: stops, and the counted steps become the new total travel.
 
 long calibrationStart = 0;
 
@@ -108,8 +108,8 @@ void startCalibration() {
   stepper.enableOutputs();
   stepper.setSpeed(calibrationDir * MOTOR_MAX_SPEED);
   mode = Mode::Calibrating;
-  Serial.printf("[calibracao] iniciada, %s. Toque o botao de novo no fim do curso.\n",
-                calibrationDir > 0 ? "abrindo" : "fechando");
+  Serial.printf("[calibration] started, %s. Press the button again at the end of travel.\n",
+                calibrationDir > 0 ? "opening" : "closing");
 }
 
 void finishCalibration() {
@@ -119,7 +119,7 @@ void finishCalibration() {
   digitalWrite(PIN_LED, LOW);
 
   if (counted < 100) {
-    Serial.printf("[calibracao] cancelada: so %ld passos\n", counted);
+    Serial.printf("[calibration] cancelled: only %ld steps\n", counted);
     stepper.setCurrentPosition(constrain(stepper.currentPosition(), 0L, totalSteps));
     savePosition();
     syncAlexa();
@@ -130,16 +130,16 @@ void finishCalibration() {
   saveTotalSteps();
   savePosition();
   syncAlexa();
-  Serial.printf("[calibracao] concluida: %ld passos, cortina %s\n", totalSteps,
-                calibrationDir > 0 ? "aberta" : "fechada");
+  Serial.printf("[calibration] done: %ld steps, curtain %s\n", totalSteps,
+                calibrationDir > 0 ? "open" : "closed");
 }
 
 // ---------------------------------------------------------------------
-//  Botão
+//  Button
 // ---------------------------------------------------------------------
-// - Toque curto parado: inicia a calibração.
-// - Qualquer toque com o motor andando: para (e encerra a calibração).
-// - Segurar por WIFI_RESET_HOLD_MS: apaga o WiFi e reinicia no portal.
+// - Short press while idle: starts calibration.
+// - Any press while the motor runs: stops it (and ends calibration).
+// - Hold for WIFI_RESET_HOLD_MS: erases WiFi and restarts into the portal.
 
 bool buttonDown = false;
 bool pressHandled = false;
@@ -168,7 +168,7 @@ void handleButton() {
   }
   if (buttonDown && !pressHandled && now - pressedAt > WIFI_RESET_HOLD_MS) {
     pressHandled = true;
-    Serial.println("[wifi] apagando credenciais e reiniciando");
+    Serial.println("[wifi] erasing credentials and restarting");
     WiFiManager wm;
     wm.resetSettings();
     delay(500);
@@ -177,31 +177,31 @@ void handleButton() {
 }
 
 // ---------------------------------------------------------------------
-//  Alexa e HTTP
+//  Alexa and HTTP
 // ---------------------------------------------------------------------
 
-// Chamado pela Alexa: "ligar", "desligar" ou "definir cortina para 50%".
+// Called by Alexa: "turn on", "turn off" or "set curtain to 50%".
 void onAlexa(EspalexaDevice *d) {
   if (!d) return;
-  float onFraction = d->getValue() / 255.0f;  // 0 quando desligado
+  float onFraction = d->getValue() / 255.0f;  // 0 when off
   float openFraction = INVERT_ON_OFF ? 1.0f - onFraction : onFraction;
-  Serial.printf("[alexa] valor=%u -> %.0f%% aberta\n", d->getValue(), openFraction * 100);
+  Serial.printf("[alexa] value=%u -> %.0f%% open\n", d->getValue(), openFraction * 100);
   moveTo(lroundf(openFraction * totalSteps));
 }
 
 const char *modeName() {
   switch (mode) {
-    case Mode::Moving: return "movendo";
-    case Mode::Calibrating: return "calibrando";
-    default: return "parada";
+    case Mode::Moving: return "moving";
+    case Mode::Calibrating: return "calibrating";
+    default: return "idle";
   }
 }
 
 void sendStatus() {
   char json[200];
   snprintf(json, sizeof(json),
-           "{\"modo\":\"%s\",\"posicao\":%ld,\"passos_totais\":%ld,\"aberta_pct\":%ld,"
-           "\"inverter_liga_desliga\":%s}",
+           "{\"mode\":\"%s\",\"position\":%ld,\"total_steps\":%ld,\"open_pct\":%ld,"
+           "\"invert_on_off\":%s}",
            modeName(), stepper.currentPosition(), totalSteps,
            lroundf(100.0f * stepper.currentPosition() / totalSteps),
            INVERT_ON_OFF ? "true" : "false");
@@ -210,25 +210,25 @@ void sendStatus() {
 
 void setupHttp() {
   server.on("/status", HTTP_GET, sendStatus);
-  server.on("/abrir", HTTP_GET, [] { openCurtain(); sendStatus(); });
-  server.on("/fechar", HTTP_GET, [] { closeCurtain(); sendStatus(); });
-  server.on("/parar", HTTP_GET, [] {
+  server.on("/open", HTTP_GET, [] { openCurtain(); sendStatus(); });
+  server.on("/close", HTTP_GET, [] { closeCurtain(); sendStatus(); });
+  server.on("/stop", HTTP_GET, [] {
     if (mode == Mode::Calibrating) finishCalibration();
     else if (mode == Mode::Moving) stopMotor();
     sendStatus();
   });
-  // /passos?valor=12345 define o curso total sem calibrar.
-  // Acrescente &posicao=aberta ou &posicao=fechada para dizer onde a cortina está agora.
-  server.on("/passos", HTTP_GET, [] {
-    long v = server.arg("valor").toInt();
+  // /steps?value=12345 sets the total travel without calibrating.
+  // Add &position=open or &position=closed to say where the curtain is now.
+  server.on("/steps", HTTP_GET, [] {
+    long v = server.arg("value").toInt();
     if (mode != Mode::Idle || v < 100) {
-      server.send(400, "text/plain", "Use /passos?valor=N com N >= 100 e a cortina parada.\n");
+      server.send(400, "text/plain", "Use /steps?value=N with N >= 100 while the curtain is idle.\n");
       return;
     }
     totalSteps = v;
-    String where = server.arg("posicao");
-    long pos = where == "aberta" ? totalSteps
-             : where == "fechada" ? 0
+    String where = server.arg("position");
+    long pos = where == "open" ? totalSteps
+             : where == "closed" ? 0
              : constrain(stepper.currentPosition(), 0L, totalSteps);
     stepper.setCurrentPosition(pos);
     saveTotalSteps();
@@ -249,31 +249,31 @@ void setup() {
 
   stepper.setMaxSpeed(MOTOR_MAX_SPEED);
   stepper.setAcceleration(MOTOR_ACCELERATION);
-  stepper.disableOutputs();  // bobinas desligadas quando parado (não esquenta)
+  stepper.disableOutputs();  // coils off while idle (keeps the motor cool)
   loadState();
 
   WiFiManager wm;
   wm.setConfigPortalTimeout(300);
-  WiFi.setHostname("cortina");
+  WiFi.setHostname("curtain");
   if (!wm.autoConnect(CONFIG_AP_NAME, CONFIG_AP_PASSWORD)) {
-    Serial.println("[wifi] sem conexao, reiniciando");
+    Serial.println("[wifi] not connected, restarting");
     ESP.restart();
   }
-  WiFi.setSleep(false);  // resposta mais rápida à Alexa
-  Serial.printf("[wifi] conectado, IP %s\n", WiFi.localIP().toString().c_str());
+  WiFi.setSleep(false);  // faster response to Alexa
+  Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
 
   setupHttp();
-  // Rotas que não são nossas vão para a API da Alexa (como no exemplo
-  // EspalexaWithWebServer da biblioteca).
+  // Routes that are not ours go to the Alexa API (as in the library's
+  // EspalexaWithWebServer example).
   server.onNotFound([] {
     if (!espalexa.handleAlexaApiCall(server.uri(), server.arg(0))) {
-      server.send(404, "text/plain", "Nao encontrado");
+      server.send(404, "text/plain", "Not found");
     }
   });
   alexaDevice = new EspalexaDevice(ALEXA_DEVICE_NAME, onAlexa, EspalexaDeviceType::dimmable,
                                    alexaValueForPosition(stepper.currentPosition()));
   espalexa.addDevice(alexaDevice);
-  espalexa.begin(&server);  // também chama server.begin()
+  espalexa.begin(&server);  // also calls server.begin()
 }
 
 unsigned long lastBlink = 0;
@@ -281,12 +281,12 @@ unsigned long lastBlink = 0;
 void loop() {
   switch (mode) {
     case Mode::Moving:
-      if (!stepper.run()) {  // chegou ao alvo
+      if (!stepper.run()) {  // reached the target
         stepper.disableOutputs();
         mode = Mode::Idle;
         savePosition();
         syncAlexa();
-        Serial.printf("[motor] chegou em %ld\n", stepper.currentPosition());
+        Serial.printf("[motor] arrived at %ld\n", stepper.currentPosition());
       }
       break;
     case Mode::Calibrating:
@@ -296,7 +296,7 @@ void loop() {
         digitalWrite(PIN_LED, !digitalRead(PIN_LED));
       }
       if (labs(stepper.currentPosition() - calibrationStart) >= CALIBRATION_MAX_STEPS) {
-        Serial.println("[calibracao] limite de seguranca atingido");
+        Serial.println("[calibration] safety limit reached");
         finishCalibration();
       }
       break;
