@@ -48,9 +48,11 @@ Everything lives in [`include/config.h`](include/config.h):
 | `DEFAULT_TOTAL_STEPS` | `20000` | Travel used until the first calibration |
 | `MOTOR_MAX_SPEED` / `MOTOR_ACCELERATION` | `800` / `400` | Speed in half-steps/s |
 | `CONFIG_AP_NAME` / `CONFIG_AP_PASSWORD` | `Curtain-Setup` / `curtain123` | Network used to set up WiFi |
-| `CPU_FREQ_MHZ` | `80` | CPU clock; 80 MHz is the lowest that keeps WiFi working |
+| `CPU_FREQ_MHZ` | `80` | CPU clock while working; 80 MHz is the lowest that keeps WiFi working |
 | `WIFI_POWER_SAVE` | `WIFI_PS_MIN_MODEM` | WiFi modem sleep mode (see Power consumption) |
-| `IDLE_LOOP_DELAY_MS` | `10` | How long the main loop idles between checks while stopped |
+| `ENABLE_LIGHT_SLEEP` | `true` | Automatic light sleep while the motor is stopped |
+| `CPU_MIN_FREQ_MHZ` | `40` | Lowest clock used by frequency scaling |
+| `IDLE_LOOP_DELAY_MS` | `100` | Sleep between checks while stopped; also the button polling interval |
 
 ## Flashing
 
@@ -60,6 +62,12 @@ With [PlatformIO](https://platformio.org/) installed (VS Code extension or CLI):
 pio run -t upload
 pio device monitor
 ```
+
+The project uses the [pioarduino](https://github.com/pioarduino/platform-espressif32)
+platform (Arduino core for ESP32 3.x and newer) instead of the stock one, because
+the stock Arduino SDK is built without power management. `custom_sdkconfig` in
+`platformio.ini` rebuilds the SDK with light sleep support, so the first build
+takes several minutes; later builds are fast.
 
 On every push, GitHub Actions builds the firmware and uploads `firmware.bin`
 as a build artifact.
@@ -108,12 +116,28 @@ The firmware is tuned for battery use:
 - Bluetooth is shut down and its memory released.
 - The CPU runs at 80 MHz instead of 240 MHz.
 - WiFi uses modem sleep: the radio sleeps between router beacons.
-- The main loop idles while the motor is stopped, and the LED stays off.
+- Automatic light sleep: while the motor is stopped, the CPU sleeps between
+  beacons and wakes every `IDLE_LOOP_DELAY_MS` to check the button and the
+  network. A power-management lock keeps the chip awake while the motor runs,
+  so step timing stays steady.
+- The LED stays off.
 
-Even so, Alexa needs the ESP32 connected to WiFi at all times, so expect an
-average of roughly 20–40 mA (more on a DevKit board, whose power LED, USB-serial
-chip and voltage regulator draw a few mA on their own). That is days, not months,
-on typical batteries. Each open or close costs little in comparison: the motor
+Alexa still needs the ESP32 connected to WiFi at all times. With light sleep
+the ESP32 chip itself should average a few mA (to be measured on the real
+device). On a DevKit board the power LED, USB-serial chip and voltage regulator
+add a few mA of their own, which can end up being most of the draw; for long
+battery life, remove the power LED or use a bare module with a low-quiescent
+regulator.
+
+Light sleep trade-offs:
+
+- Alexa commands can take a little longer to start.
+- Device discovery uses multicast, which a sleeping chip may miss. If
+  "discover devices" does not find the curtain, try again, or set
+  `ENABLE_LIGHT_SLEEP` to `false` while discovering, then turn it back on.
+- A button press is noticed within `IDLE_LOOP_DELAY_MS` (100 ms by default).
+- If light sleep cannot be enabled, the serial monitor prints
+  `[power] light sleep unavailable` and the device keeps working without it. Each open or close costs little in comparison: the motor
 draws about 240 mA for the length of the move.
 
 `WIFI_PS_MAX_MODEM` saves a bit more but may make Alexa discovery and commands
