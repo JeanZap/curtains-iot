@@ -88,6 +88,10 @@
 // Lowest CPU clock (MHz) used by automatic frequency scaling. 40 = crystal.
 #define CPU_MIN_FREQ_MHZ 40
 
+// Print Sinric Pro library traffic (connection, requests, responses) on the
+// serial monitor at 115200 baud. Useful while debugging; costs a little power.
+#define SINRIC_DEBUG_LOG true
+
 // How long loop() sleeps between checks (ms) when the motor is stopped.
 // This is also how often the button is polled. Longer means deeper savings
 // with light sleep, but a slower response to the button.

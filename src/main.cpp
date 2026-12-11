@@ -6,6 +6,13 @@
 
 #include "config.h"
 
+#if SINRIC_DEBUG_LOG
+#define ENABLE_DEBUG  // Sinric Pro library logs to the serial port
+#define DEBUG_ESP_PORT Serial
+#define NODEBUG_WEBSOCKETS
+#define NDEBUG
+#endif
+
 #include <Arduino.h>
 #include <AccelStepper.h>
 #include <Preferences.h>
@@ -16,6 +23,7 @@
 #include <WiFiManager.h>
 #include <esp_bt.h>
 #include <esp_pm.h>
+#include <esp_system.h>
 
 // ---------------------------------------------------------------------
 //  State
@@ -136,11 +144,17 @@ bool alexaOnForPosition(long pos) {
 // Reports the real position and on/off state to Sinric Pro (and Alexa).
 // Called only when the motor stops, which stays well inside the event limits.
 void syncAlexa() {
-  if (!sinricReady || !SinricPro.isConnected()) return;
+  if (!sinricReady || !SinricPro.isConnected()) {
+    if (sinricReady) Serial.println("[sinric] offline, state not reported");
+    return;
+  }
   SinricProBlinds &blinds = SinricPro[sinricDeviceId];
   long pos = stepper.currentPosition();
-  blinds.sendRangeValueEvent(openPercent(pos));
-  blinds.sendPowerStateEvent(alexaOnForPosition(pos));
+  bool okRange = blinds.sendRangeValueEvent(openPercent(pos));
+  bool okPower = blinds.sendPowerStateEvent(alexaOnForPosition(pos));
+  Serial.printf("[sinric] reported %d%% open, %s (%s)\n", openPercent(pos),
+                alexaOnForPosition(pos) ? "on" : "off",
+                okRange && okPower ? "sent" : "event refused, rate limit?");
 }
 
 void moveTo(long target) {
@@ -260,9 +274,18 @@ void moveToOnEnd() { if (INVERT_ON_OFF) closeCurtain(); else openCurtain(); }
 void moveToOffEnd() { if (INVERT_ON_OFF) openCurtain(); else closeCurtain(); }
 
 // "Alexa, open/close the curtain" or "turn on/off": moves to that end.
+// Every Alexa request must be answered within a few seconds, so the
+// callbacks only start the move and return at once.
+bool rejectWhileCalibrating() {
+  if (mode != Mode::Calibrating) return false;
+  Serial.println("[alexa] rejected: calibration in progress");
+  SinricPro.setResponseMessage("Calibration in progress");
+  return true;
+}
+
 bool onPowerState(const String &, bool &state) {
-  Serial.printf("[alexa] power %s\n", state ? "on" : "off");
-  if (mode == Mode::Calibrating) return false;
+  Serial.printf("[alexa] %lu ms: power %s\n", millis(), state ? "on" : "off");
+  if (rejectWhileCalibrating()) return false;
   if (state) moveToOnEnd();
   else moveToOffEnd();
   return true;
@@ -271,8 +294,8 @@ bool onPowerState(const String &, bool &state) {
 // "Alexa, set the curtain to 40%": 0 = closed, 100 = open.
 bool onRangeValue(const String &, int &position) {
   position = constrain(position, 0, 100);
-  Serial.printf("[alexa] position %d%%\n", position);
-  if (mode == Mode::Calibrating) return false;
+  Serial.printf("[alexa] %lu ms: position %d%%\n", millis(), position);
+  if (rejectWhileCalibrating()) return false;
   moveTo(stepsForPercent(position));
   return true;
 }
@@ -281,8 +304,8 @@ bool onRangeValue(const String &, int &position) {
 bool onAdjustRangeValue(const String &, int &delta) {
   long from = mode == Mode::Moving ? stepper.targetPosition() : stepper.currentPosition();
   int position = constrain(openPercent(from) + delta, 0, 100);
-  Serial.printf("[alexa] adjust %+d%% -> %d%%\n", delta, position);
-  if (mode == Mode::Calibrating) return false;
+  Serial.printf("[alexa] %lu ms: adjust %+d%% -> %d%%\n", millis(), delta, position);
+  if (rejectWhileCalibrating()) return false;
   moveTo(stepsForPercent(position));
   delta = position;  // Sinric expects the new absolute value back
   return true;
@@ -301,10 +324,30 @@ void setupSinricPro() {
     Serial.println("[sinric] connected");
     syncAlexa();
   });
-  SinricPro.onDisconnected([] { Serial.println("[sinric] disconnected"); });
+  SinricPro.onDisconnected([] {
+    Serial.printf("[sinric] disconnected (WiFi %s)\n",
+                  WiFi.status() == WL_CONNECTED ? "still connected" : "down");
+  });
   SinricPro.restoreDeviceStates(false);  // never move the curtain on boot
   SinricPro.begin(sinricAppKey, sinricAppSecret);
   sinricReady = true;
+}
+
+// Why the chip last restarted. "brownout" means the supply voltage dropped,
+// usually because the motor pulls too much current from the same source.
+const char *resetReasonName() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "crash (panic)";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "brownout (low voltage)";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_EXT: return "reset pin";
+    default: return "other";
+  }
 }
 
 const char *modeName() {
@@ -316,15 +359,17 @@ const char *modeName() {
 }
 
 void sendStatus() {
-  char json[256];
+  char json[384];
   snprintf(json, sizeof(json),
            "{\"mode\":\"%s\",\"position\":%ld,\"total_steps\":%ld,\"open_pct\":%ld,"
            "\"speed_pct\":%u,\"steps_per_s\":%ld,\"invert_on_off\":%s,"
-           "\"sinric\":\"%s\"}",
+           "\"sinric\":\"%s\",\"wifi_rssi\":%d,\"uptime_s\":%lu,\"free_heap\":%u,"
+           "\"reset_reason\":\"%s\"}",
            modeName(), stepper.currentPosition(), totalSteps,
            lroundf(100.0f * stepper.currentPosition() / totalSteps), speedPercent,
            lroundf(stepsPerSecond()), INVERT_ON_OFF ? "true" : "false",
-           !sinricReady ? "not configured" : SinricPro.isConnected() ? "connected" : "offline");
+           !sinricReady ? "not configured" : SinricPro.isConnected() ? "connected" : "offline",
+           (int)WiFi.RSSI(), millis() / 1000, (unsigned)ESP.getFreeHeap(), resetReasonName());
   server.send(200, "application/json", json);
 }
 
@@ -381,6 +426,7 @@ void setup() {
   esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
 
   Serial.begin(115200);
+  Serial.printf("\n[boot] reset reason: %s\n", resetReasonName());
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, LOW);
@@ -427,6 +473,11 @@ void setup() {
     Serial.println("[wifi] not connected, restarting");
     ESP.restart();
   }
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    Serial.printf("[wifi] disconnected, reason %u\n", info.wifi_sta_disconnected.reason);
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) { Serial.println("[wifi] got IP again"); },
+               ARDUINO_EVENT_WIFI_STA_GOT_IP);
   WiFi.setSleep(WIFI_POWER_SAVE);  // modem sleep between beacons (light sleep needs it)
   setupPowerManagement();
   Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());

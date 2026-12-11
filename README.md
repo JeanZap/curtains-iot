@@ -197,6 +197,28 @@ the Sinric Pro connection; test it before relying on it.
 - Connected but not in Alexa: check that the Sinric Pro skill is enabled with
   the same account, then ask "Alexa, discover devices".
 
+## Alexa says "there was a problem" ("houve um problema")
+
+Alexa shows this when the device does not answer in a few seconds or is
+offline. To find out which:
+
+1. **Serial monitor** (115200 baud, `SINRIC_DEBUG_LOG` on). Send the command
+   from the Alexa app and look for:
+   - `[alexa] ... power on` / `position N%` - the command reached the ESP32.
+     If it never shows, the command is lost between Sinric Pro and the ESP32.
+   - `[sinric] disconnected` or `[wifi] disconnected, reason N` - the
+     connection dropped. Try `ENABLE_LIGHT_SLEEP false` and/or
+     `WIFI_POWER_SAVE WIFI_PS_NONE` to see whether power saving is the cause.
+   - `[boot] reset reason: brownout (low voltage)` right after the motor
+     starts - the motor pulls the supply down and the ESP32 restarts. Power
+     the ULN2003 from its own 5 V source (common GND) or use stronger
+     batteries.
+2. **`/status`** shows `reset_reason`, `uptime_s` (drops to 0 after a
+   restart), `wifi_rssi` (below about -80 dBm is weak) and the Sinric Pro
+   connection.
+3. **Sinric Pro portal**: open the device and check its **Logs/Activity**: it
+   lists each request from Alexa and whether the device answered.
+
 ## Known limitations
 
 - The 28BYJ-48 has no end-stop sensor: if power drops while the motor is
