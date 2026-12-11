@@ -92,9 +92,10 @@ Everything lives in [`include/config.h`](include/config.h):
 | `DEFAULT_SPEED_PERCENT` | `100` | Speed used until one is set with `/speed` |
 | `MOTOR_ACCELERATION` | `400` | Acceleration in half-steps/s² |
 | `CONFIG_AP_NAME` / `CONFIG_AP_PASSWORD` | `Curtain-Setup` / `curtain123` | Network used to set up WiFi |
-| `CPU_FREQ_MHZ` | `80` | CPU clock while working; 80 MHz is the lowest that keeps WiFi working |
-| `WIFI_POWER_SAVE` | `WIFI_PS_MIN_MODEM` | WiFi modem sleep mode (see Power consumption) |
-| `ENABLE_LIGHT_SLEEP` | `true` | Automatic light sleep while the motor is stopped |
+| `BATTERY_MODE` | `false` | `true` turns on all power saving below (battery); `false` keeps WiFi and CPU fully awake (mains power, most stable connection) |
+| `CPU_FREQ_MHZ` | `80` / `160` | CPU clock while working; 80 MHz is the lowest that keeps WiFi working |
+| `WIFI_POWER_SAVE` | `WIFI_PS_MIN_MODEM` / `WIFI_PS_NONE` | WiFi modem sleep mode (see Power consumption) |
+| `ENABLE_LIGHT_SLEEP` | follows `BATTERY_MODE` | Automatic light sleep while the motor is stopped |
 | `CPU_MIN_FREQ_MHZ` | `40` | Lowest clock used by frequency scaling |
 | `IDLE_LOOP_DELAY_MS` | `100` | Sleep between checks while stopped; also the button polling interval |
 
@@ -157,7 +158,7 @@ The ESP32 answers at `http://<esp32-ip>/` (the IP is printed on the serial monit
 
 ## Power consumption
 
-The firmware is tuned for battery use:
+With `BATTERY_MODE true` the firmware is tuned for battery use:
 
 - Motor coils are switched off whenever the motor is stopped.
 - Bluetooth is shut down and its memory released.

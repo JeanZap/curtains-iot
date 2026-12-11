@@ -74,20 +74,26 @@
 //  Power saving (battery operation)
 // ---------------------------------------------------------------------
 
+// true : battery use - light sleep, WiFi modem sleep, 80 MHz.
+// false: mains power - no sleep at all, radio always on, 160 MHz. The most
+//        stable connection to Sinric Pro and the fastest Alexa response.
+#define BATTERY_MODE false
+
+
 // CPU clock in MHz while working. 80 is the lowest that keeps WiFi working.
-#define CPU_FREQ_MHZ 80
+#define CPU_FREQ_MHZ (BATTERY_MODE ? 80 : 160)
 
 // WiFi power save mode:
 //   WIFI_PS_NONE      - radio always on (fastest, highest draw)
 //   WIFI_PS_MIN_MODEM - radio sleeps between router beacons (default)
 //   WIFI_PS_MAX_MODEM - sleeps longer; lowest draw, but Alexa commands may
 //                       get slow and the Sinric Pro connection may drop
-#define WIFI_POWER_SAVE WIFI_PS_MIN_MODEM
+#define WIFI_POWER_SAVE (BATTERY_MODE ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE)
 
 // Automatic light sleep: while the motor is stopped the CPU sleeps between
 // WiFi beacons and wakes for button checks and network traffic. Cuts the
 // average draw a lot, but Alexa commands may take a moment longer. Needs the custom SDK build in platformio.ini.
-#define ENABLE_LIGHT_SLEEP true
+#define ENABLE_LIGHT_SLEEP BATTERY_MODE
 
 // Lowest CPU clock (MHz) used by automatic frequency scaling. 40 = crystal.
 #define CPU_MIN_FREQ_MHZ 40
