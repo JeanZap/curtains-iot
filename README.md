@@ -110,8 +110,10 @@ as a build artifact.
 1. **WiFi:** on first boot the ESP32 creates the `Curtain-Setup` network
    (password `curtain123`). Connect from your phone, pick your network and
    enter its password.
-2. **Alexa:** say "Alexa, discover devices" (or use the app). The curtain
-   should show up under the name from `ALEXA_DEVICE_NAME`.
+2. **Alexa:** within 5 minutes of power-up, say "Alexa, discover devices"
+   (or use the app). The curtain should show up under the name from
+   `ALEXA_DEVICE_NAME`. If the 5 minutes are over, open `/discover` in a
+   browser first. See [Alexa does not find the curtain](#alexa-does-not-find-the-curtain).
 3. **Calibration:** see below.
 
 ## Calibrating with the button
@@ -139,6 +141,7 @@ The ESP32 answers at `http://<esp32-ip>/` (the IP is printed on the serial monit
 | `/status` | Current state as JSON |
 | `/open`, `/close`, `/stop` | Manual commands |
 | `/speed?value=40` | Sets the speed (1-100%), same as the Alexa brightness |
+| `/discover` | Keeps WiFi fully awake for 5 minutes so Alexa can find the device (`/discover?seconds=600` for longer) |
 | `/steps?value=12345` | Sets the travel without calibrating |
 | `/steps?value=12345&position=closed` | Sets the travel and where the curtain is now (`open` or `closed`) |
 
@@ -166,9 +169,9 @@ regulator.
 Light sleep trade-offs:
 
 - Alexa commands can take a little longer to start.
-- Device discovery uses multicast, which a sleeping chip may miss. If
-  "discover devices" does not find the curtain, try again, or set
-  `ENABLE_LIGHT_SLEEP` to `false` while discovering, then turn it back on.
+- Device discovery uses multicast, which a sleeping chip may miss. To avoid
+  that, the device stays fully awake for `DISCOVERY_WINDOW_S` (5 minutes)
+  after boot and after opening `/discover`.
 - A button press is noticed within `IDLE_LOOP_DELAY_MS` (100 ms by default).
 - If light sleep cannot be enabled, the serial monitor prints
   `[power] light sleep unavailable` and the device keeps working without it. Each open or close costs little in comparison: the motor
@@ -176,6 +179,36 @@ draws about 240 mA for the length of the move.
 
 `WIFI_PS_MAX_MODEM` saves a bit more but may make Alexa discovery and commands
 slow or unreliable; test it before relying on it.
+
+## Alexa does not find the curtain
+
+Alexa finds the curtain the way it finds a Philips Hue bridge: the Echo sends
+an SSDP search (UDP multicast to 239.255.255.250:1900), the ESP32 answers, and
+the Echo then reads `http://<esp32-ip>/description.xml` and `/api/...` on
+port 80. Check, in this order:
+
+1. **Discovery window.** Open `http://<esp32-ip>/discover`, then say
+   "Alexa, discover devices" within 5 minutes.
+2. **Serial monitor** (115200 baud, `ALEXA_DEBUG_LOG` on):
+   - `[alexa] FAILED to join SSDP multicast` - firmware/network problem.
+   - Nothing after "discover devices" - the Echo's search never reached
+     the ESP32 (network, see below).
+   - `Got UDP!` and `Responding search req...` but no `[http] GET /api...`
+     line - the ESP32 answered but the Echo did not follow up; usually an
+     Echo model that does not support local Hue discovery.
+   - `[http] GET /api/...` lines - discovery worked on the network side; try
+     the Alexa app (Devices > + > Add device > Other > Discover devices).
+3. **Network:** Echo and ESP32 on the same network and subnet (not a guest
+   network), "AP/client isolation" off on the router, multicast/IGMP snooping
+   not blocking SSDP. A mesh or a dual-band router with separate 2.4/5 GHz
+   names can also split them.
+4. **Echo model:** local discovery needs an Echo that can act as a Hue
+   bridge controller (it has worked on Echo Dot 2nd-4th gen and Echo with a
+   built-in hub). Some newer or smaller models do not discover emulated Hue
+   devices at all. In that case the fix is a cloud skill (e.g. Sinric Pro)
+   instead of Espalexa.
+5. **Device name:** use a name with no special characters, and if a device
+   with the same name was added earlier, delete it in the Alexa app first.
 
 ## Known limitations
 

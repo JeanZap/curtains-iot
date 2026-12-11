@@ -3,6 +3,12 @@
 // Internal convention: position 0 = fully CLOSED,
 //                      position totalSteps = fully OPEN.
 
+#include "config.h"
+
+#if ALEXA_DEBUG_LOG
+#define ESPALEXA_DEBUG  // the library then logs SSDP searches and API calls
+#endif
+
 #include <Arduino.h>
 #include <AccelStepper.h>
 #include <Espalexa.h>
@@ -12,8 +18,6 @@
 #include <WiFiManager.h>
 #include <esp_bt.h>
 #include <esp_pm.h>
-
-#include "config.h"
 
 // ---------------------------------------------------------------------
 //  State
@@ -48,6 +52,7 @@ uint8_t speedPercent = DEFAULT_SPEED_PERCENT;  // 1..100, set by Alexa brightnes
 
 esp_pm_lock_handle_t motorPmLock = nullptr;
 bool motorPmLockHeld = false;
+esp_pm_lock_handle_t discoveryPmLock = nullptr;
 
 void setupPowerManagement() {
 #if ENABLE_LIGHT_SLEEP
@@ -58,6 +63,7 @@ void setupPowerManagement() {
   esp_err_t err = esp_pm_configure(&pm);
   if (err == ESP_OK) {
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "motor", &motorPmLock);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "discovery", &discoveryPmLock);
     Serial.println("[power] automatic light sleep on");
   } else {
     Serial.printf("[power] light sleep unavailable (%s)\n", esp_err_to_name(err));
@@ -72,6 +78,37 @@ void setMode(Mode m) {
   if (needAwake) esp_pm_lock_acquire(motorPmLock);
   else esp_pm_lock_release(motorPmLock);
   motorPmLockHeld = needAwake;
+}
+
+// Discovery window: Alexa finds devices with SSDP multicast (UDP port 1900).
+// A sleeping radio only hears multicast at some router beacons and often
+// misses it, so for a while the radio (no modem sleep) and the CPU (no light
+// sleep) stay fully awake. Costs more power, so it closes by itself.
+bool discoveryAwake = false;
+unsigned long discoveryUntil = 0;
+
+void openDiscoveryWindow(unsigned long seconds) {
+  if (seconds == 0) return;
+  discoveryUntil = millis() + seconds * 1000UL;
+  if (!discoveryAwake) {
+    discoveryAwake = true;
+    if (discoveryPmLock) esp_pm_lock_acquire(discoveryPmLock);
+    WiFi.setSleep(WIFI_PS_NONE);
+  }
+  Serial.printf("[alexa] discovery window open for %lu s: say \"Alexa, discover devices\" now\n",
+                seconds);
+}
+
+void updateDiscoveryWindow() {
+  if (!discoveryAwake || (long)(millis() - discoveryUntil) < 0) return;
+  discoveryAwake = false;
+  WiFi.setSleep(WIFI_POWER_SAVE);
+  if (discoveryPmLock) esp_pm_lock_release(discoveryPmLock);
+  Serial.println("[alexa] discovery window closed, power saving back on");
+}
+
+long discoverySecondsLeft() {
+  return discoveryAwake ? (long)(discoveryUntil - millis()) / 1000 : 0;
 }
 
 // ---------------------------------------------------------------------
@@ -294,10 +331,12 @@ void sendStatus() {
   char json[256];
   snprintf(json, sizeof(json),
            "{\"mode\":\"%s\",\"position\":%ld,\"total_steps\":%ld,\"open_pct\":%ld,"
-           "\"speed_pct\":%u,\"steps_per_s\":%ld,\"invert_on_off\":%s}",
+           "\"speed_pct\":%u,\"steps_per_s\":%ld,\"invert_on_off\":%s,"
+           "\"discovery_s\":%ld}",
            modeName(), stepper.currentPosition(), totalSteps,
            lroundf(100.0f * stepper.currentPosition() / totalSteps), speedPercent,
-           lroundf(stepsPerSecond()), INVERT_ON_OFF ? "true" : "false");
+           lroundf(stepsPerSecond()), INVERT_ON_OFF ? "true" : "false",
+           discoverySecondsLeft());
   server.send(200, "application/json", json);
 }
 
@@ -319,6 +358,13 @@ void setupHttp() {
     }
     setSpeedPercent((uint8_t)v);
     syncAlexa();
+    sendStatus();
+  });
+  // /discover keeps the device fully awake so Alexa can find it.
+  // /discover?seconds=600 picks the length (default DISCOVERY_WINDOW_S).
+  server.on("/discover", HTTP_GET, [] {
+    long s = server.hasArg("seconds") ? server.arg("seconds").toInt() : DISCOVERY_WINDOW_S;
+    openDiscoveryWindow((unsigned long)constrain(s, 10L, 3600L));
     sendStatus();
   });
   // /steps?value=12345 sets the total travel without calibrating.
@@ -379,7 +425,9 @@ void setup() {
   // Routes that are not ours go to the Alexa API (as in the library's
   // EspalexaWithWebServer example).
   server.onNotFound([] {
-    if (!espalexa.handleAlexaApiCall(server.uri(), server.arg(0))) {
+    Serial.printf("[http] %s %s from %s\n", server.method() == HTTP_GET ? "GET" : "PUT/POST",
+                  server.uri().c_str(), server.client().remoteIP().toString().c_str());
+    if (!espalexa.handleAlexaApiCall(server.uri(), server.arg("plain"))) {
       server.send(404, "text/plain", "Not found");
     }
   });
@@ -387,7 +435,13 @@ void setup() {
                                    alexaValueForSpeed());
   espalexa.addDevice(alexaDevice);
   syncAlexa();
-  espalexa.begin(&server);  // also calls server.begin()
+  // Also calls server.begin() and joins the SSDP multicast group.
+  if (espalexa.begin(&server)) {
+    Serial.println("[alexa] ready (Hue emulation on port 80, SSDP on UDP 1900)");
+  } else {
+    Serial.println("[alexa] FAILED to join SSDP multicast: Alexa cannot discover the device");
+  }
+  openDiscoveryWindow(DISCOVERY_WINDOW_S);
 }
 
 unsigned long lastBlink = 0;
@@ -420,8 +474,10 @@ void loop() {
 
   handleButton();
   espalexa.loop();
+  updateDiscoveryWindow();
 
   // While stopped, yield so the CPU can idle (or light sleep). Never while the
-  // motor runs: it needs run()/runSpeed() called as often as possible.
-  if (mode == Mode::Idle) delay(IDLE_LOOP_DELAY_MS);
+  // motor runs: it needs run()/runSpeed() called as often as possible. During
+  // the discovery window, poll often so no SSDP search waits in the queue.
+  if (mode == Mode::Idle) delay(discoveryAwake ? 5 : IDLE_LOOP_DELAY_MS);
 }

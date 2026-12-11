@@ -89,6 +89,16 @@
 // Lowest CPU clock (MHz) used by automatic frequency scaling. 40 = crystal.
 #define CPU_MIN_FREQ_MHZ 40
 
+// Alexa discovery window (seconds). For this long after boot (and after
+// opening /discover in a browser) the radio and CPU stay fully awake, so the
+// multicast discovery packets from the Echo are not missed. Say
+// "Alexa, discover devices" during this window. 0 disables it.
+#define DISCOVERY_WINDOW_S 300
+
+// Print Alexa discovery traffic (SSDP searches and API calls) on the serial
+// monitor at 115200 baud. Useful while setting up; set to false afterwards.
+#define ALEXA_DEBUG_LOG true
+
 // How long loop() sleeps between checks (ms) when the motor is stopped.
 // This is also how often the button is polled. Longer means deeper savings
 // with light sleep, but a slower response to the button.
