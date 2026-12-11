@@ -88,7 +88,7 @@ Everything lives in [`include/config.h`](include/config.h):
 | `INVERT_ON_OFF` | `false` | `true` makes "on" close and "off" open |
 | `INVERT_MOTOR_DIRECTION` | `false` | Reverses rotation if the curtain moves the wrong way |
 | `DEFAULT_TOTAL_STEPS` | `20000` | Travel used until the first calibration |
-| `MOTOR_MIN_SPEED` / `MOTOR_MAX_SPEED` | `150` / `800` | Speed range in half-steps/s for `/speed` 1% / 100% |
+| `MOTOR_MIN_SPEED` / `MOTOR_MAX_SPEED` | `150` / `600` | Speed range in half-steps/s for `/speed` 1% / 100% |
 | `DEFAULT_SPEED_PERCENT` | `100` | Speed used until one is set with `/speed` |
 | `MOTOR_ACCELERATION` | `400` | Acceleration in half-steps/s² |
 | `CONFIG_AP_NAME` / `CONFIG_AP_PASSWORD` | `Curtain-Setup` / `curtain123` | Network used to set up WiFi |

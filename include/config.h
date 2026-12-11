@@ -45,11 +45,15 @@
 // A 28BYJ-48 at 5 V tends to skip steps above ~1000 half-steps/s, and gets
 // weak (less torque) as it approaches that limit.
 #define MOTOR_MIN_SPEED 150.0
-#define MOTOR_MAX_SPEED 800.0
+#define MOTOR_MAX_SPEED 600.0
 // Speed used until one is set with /speed (1-100%).
 #define DEFAULT_SPEED_PERCENT 100
 // Acceleration in half-steps/second^2.
 #define MOTOR_ACCELERATION 400.0
+
+// While the motor runs, WiFi/Sinric Pro are serviced only this often (ms),
+// so network work does not disturb the step timing.
+#define NETWORK_POLL_WHILE_MOVING_MS 50
 
 // Calibration safety limit: stops by itself past this many steps.
 #define CALIBRATION_MAX_STEPS 400000

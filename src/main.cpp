@@ -58,7 +58,8 @@ uint8_t speedPercent = DEFAULT_SPEED_PERCENT;  // 1..100, set with /speed
 // The motor needs steady step timing, so a lock blocks light sleep (and
 // frequency scaling) for as long as it runs.
 
-esp_pm_lock_handle_t motorPmLock = nullptr;
+esp_pm_lock_handle_t motorPmLock = nullptr;     // no light sleep while moving
+esp_pm_lock_handle_t motorCpuLock = nullptr;    // full CPU clock while moving
 bool motorPmLockHeld = false;
 
 void setupPowerManagement() {
@@ -70,6 +71,9 @@ void setupPowerManagement() {
   esp_err_t err = esp_pm_configure(&pm);
   if (err == ESP_OK) {
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "motor", &motorPmLock);
+    // Without this, frequency scaling may drop the CPU to 40 MHz mid-move and
+    // the step timing turns irregular (the motor vibrates instead of turning).
+    esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "motor_cpu", &motorCpuLock);
     Serial.println("[power] automatic light sleep on");
   } else {
     Serial.printf("[power] light sleep unavailable (%s)\n", esp_err_to_name(err));
@@ -81,8 +85,13 @@ void setMode(Mode m) {
   mode = m;
   bool needAwake = m != Mode::Idle;
   if (!motorPmLock || needAwake == motorPmLockHeld) return;
-  if (needAwake) esp_pm_lock_acquire(motorPmLock);
-  else esp_pm_lock_release(motorPmLock);
+  if (needAwake) {
+    esp_pm_lock_acquire(motorPmLock);
+    if (motorCpuLock) esp_pm_lock_acquire(motorCpuLock);
+  } else {
+    if (motorCpuLock) esp_pm_lock_release(motorCpuLock);
+    esp_pm_lock_release(motorPmLock);
+  }
   motorPmLockHeld = needAwake;
 }
 
@@ -516,8 +525,15 @@ void loop() {
   }
 
   handleButton();
-  server.handleClient();
-  if (sinricReady) SinricPro.handle();
+  // Network work (TLS to Sinric Pro, HTTP) can take milliseconds per call.
+  // While the motor runs, do it only every NETWORK_POLL_WHILE_MOVING_MS so
+  // the steps keep a steady rhythm.
+  static unsigned long lastNetwork = 0;
+  if (mode == Mode::Idle || millis() - lastNetwork >= NETWORK_POLL_WHILE_MOVING_MS) {
+    lastNetwork = millis();
+    server.handleClient();
+    if (sinricReady) SinricPro.handle();
+  }
 
   // While stopped, yield so the CPU can idle (or light sleep). Never while the
   // motor runs: it needs run()/runSpeed() called as often as possible.
