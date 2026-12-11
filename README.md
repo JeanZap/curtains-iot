@@ -213,6 +213,11 @@ offline. To find out which:
      starts - the motor pulls the supply down and the ESP32 restarts. Power
      the ULN2003 from its own 5 V source (common GND) or use stronger
      batteries.
+   - `[net] Sinric Pro offline` - the firmware stays fully awake until the
+     connection is back, reconnects WiFi after 30 s and restarts the ESP32
+     after 3 min offline (`WIFI_KICK_AFTER_MS`, `OFFLINE_RESTART_AFTER_MS`).
+   - `ssl_client ... Certificate verification was skipped` is normal with
+     Sinric Pro.
 2. **`/status`** shows `reset_reason`, `uptime_s` (drops to 0 after a
    restart), `wifi_rssi` (below about -80 dBm is weak) and the Sinric Pro
    connection.

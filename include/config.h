@@ -96,6 +96,11 @@
 // serial monitor at 115200 baud. Useful while debugging; costs a little power.
 #define SINRIC_DEBUG_LOG true
 
+// Connection watchdog: reconnect WiFi after this long offline (ms), and
+// restart the ESP32 if Sinric Pro is still unreachable after this long (ms).
+#define WIFI_KICK_AFTER_MS 30000
+#define OFFLINE_RESTART_AFTER_MS 180000
+
 // How long loop() sleeps between checks (ms) when the motor is stopped.
 // This is also how often the button is polled. Longer means deeper savings
 // with light sleep, but a slower response to the button.

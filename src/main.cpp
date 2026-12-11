@@ -61,6 +61,9 @@ uint8_t speedPercent = DEFAULT_SPEED_PERCENT;  // 1..100, set with /speed
 esp_pm_lock_handle_t motorPmLock = nullptr;     // no light sleep while moving
 esp_pm_lock_handle_t motorCpuLock = nullptr;    // full CPU clock while moving
 bool motorPmLockHeld = false;
+esp_pm_lock_handle_t netSleepLock = nullptr;    // no light sleep while reconnecting
+esp_pm_lock_handle_t netCpuLock = nullptr;      // full CPU clock while reconnecting
+bool netLockHeld = false;
 
 void setupPowerManagement() {
 #if ENABLE_LIGHT_SLEEP
@@ -74,6 +77,8 @@ void setupPowerManagement() {
     // Without this, frequency scaling may drop the CPU to 40 MHz mid-move and
     // the step timing turns irregular (the motor vibrates instead of turning).
     esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "motor_cpu", &motorCpuLock);
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "net", &netSleepLock);
+    esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "net_cpu", &netCpuLock);
     Serial.println("[power] automatic light sleep on");
   } else {
     Serial.printf("[power] light sleep unavailable (%s)\n", esp_err_to_name(err));
@@ -93,6 +98,23 @@ void setMode(Mode m) {
     esp_pm_lock_release(motorPmLock);
   }
   motorPmLockHeld = needAwake;
+}
+
+// Keeps the chip fully awake (no light sleep, full clock, radio on) while
+// the Sinric Pro connection is down: a TLS handshake at 40 MHz with the CPU
+// dozing between beacons can time out and fail again and again.
+void setNetworkAwake(bool awake) {
+  if (awake == netLockHeld) return;
+  netLockHeld = awake;
+  if (awake) {
+    if (netSleepLock) esp_pm_lock_acquire(netSleepLock);
+    if (netCpuLock) esp_pm_lock_acquire(netCpuLock);
+    WiFi.setSleep(WIFI_PS_NONE);
+  } else {
+    WiFi.setSleep(WIFI_POWER_SAVE);
+    if (netCpuLock) esp_pm_lock_release(netCpuLock);
+    if (netSleepLock) esp_pm_lock_release(netSleepLock);
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -496,6 +518,44 @@ void setup() {
   setupSinricPro();
 }
 
+// Connection watchdog. While Sinric Pro is offline the chip stays fully
+// awake; if WiFi is down for too long it reconnects WiFi, and if Sinric Pro
+// stays offline for too long (and the motor is stopped) it restarts. The
+// position is saved in flash, so a restart is harmless.
+unsigned long offlineSince = 0;
+bool wifiKicked = false;
+
+void checkConnection() {
+  if (!sinricReady) return;
+  if (SinricPro.isConnected()) {
+    if (offlineSince) {
+      Serial.printf("[net] back online after %lu s\n", (millis() - offlineSince) / 1000);
+      offlineSince = 0;
+      wifiKicked = false;
+      setNetworkAwake(false);
+    }
+    return;
+  }
+  unsigned long now = millis();
+  if (!offlineSince) {
+    offlineSince = now ? now : 1;
+    setNetworkAwake(true);
+    Serial.println("[net] Sinric Pro offline, staying awake until it reconnects");
+  }
+  unsigned long offlineMs = now - offlineSince;
+  if (!wifiKicked && offlineMs > WIFI_KICK_AFTER_MS && WiFi.status() != WL_CONNECTED) {
+    wifiKicked = true;
+    Serial.println("[net] WiFi still down, reconnecting");
+    WiFi.reconnect();
+  }
+  if (offlineMs > OFFLINE_RESTART_AFTER_MS && mode == Mode::Idle) {
+    Serial.println("[net] offline for too long, restarting");
+    savePosition();
+    delay(200);
+    ESP.restart();
+  }
+}
+
 unsigned long lastBlink = 0;
 
 void loop() {
@@ -534,6 +594,7 @@ void loop() {
     server.handleClient();
     if (sinricReady) SinricPro.handle();
   }
+  checkConnection();
 
   // While stopped, yield so the CPU can idle (or light sleep). Never while the
   // motor runs: it needs run()/runSpeed() called as often as possible.
