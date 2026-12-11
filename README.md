@@ -4,10 +4,12 @@ Firmware for an ESP32 (30-pin DevKit) that opens and closes a curtain with a
 28BYJ-48 stepper motor and ULN2003 driver, controlled by Alexa.
 
 - **"Alexa, turn on curtain"** opens it; **"Alexa, turn off curtain"** closes it.
-- **"Alexa, set curtain to 50%"** opens it halfway.
+- **"Alexa, set curtain to 30%"** sets the opening/closing speed (1% = slowest,
+  100% = fastest). It does not move the curtain; the next on/off uses it.
 - A feature toggle (`INVERT_ON_OFF`) swaps on and off.
 - The travel (number of steps) is calibrated with a button and saved in the
-  ESP32's flash, together with the current position, so it survives power loss.
+  ESP32's flash, together with the current position and the speed, so they
+  survive power loss.
 
 ## How Alexa sees the device
 
@@ -15,10 +17,23 @@ The firmware uses [Espalexa](https://github.com/Aircoookie/Espalexa), which
 makes the ESP32 pose as a Philips Hue bulb on the local network. No account,
 cloud or skill is needed: the Echo only has to be on the same WiFi network.
 
-Because it is a dimmable "light", the percentage works as a partial opening on
-top of on/off. In the Alexa app you can change the device type to "Plug" or
-"Switch" if you prefer that icon, and create routines such as
-"Alexa, open the curtain" → turn on Curtain.
+Because it is a dimmable "light", it has a brightness on top of on/off. The
+firmware uses the brightness as the motor speed:
+
+- **On / off** moves the curtain to the matching end (open / closed, swapped by
+  `INVERT_ON_OFF`) at the saved speed.
+- **Brightness** maps 1-100% to `MOTOR_MIN_SPEED`..`MOTOR_MAX_SPEED` and is
+  saved. Changing it while the curtain moves changes the speed on the fly.
+- Changing the brightness **never starts a move**. When the "light" is off,
+  Alexa sends "turn on" together with the new brightness, and the firmware
+  cannot tell that apart from a plain speed change, so it treats both as a
+  speed change only. It then reports the real on/off state back to Alexa.
+- Alexa shows the device as off only while the curtain is fully at the "off"
+  end (closed by default); stopped anywhere else, it shows as on.
+
+In the Alexa app you can create routines such as
+"Alexa, open the curtain" → turn on Curtain. Keep the device type as a light:
+changing it to "Plug" or "Switch" hides the brightness (speed) control.
 
 ## 3D-printed parts
 
@@ -62,7 +77,9 @@ Everything lives in [`include/config.h`](include/config.h):
 | `INVERT_ON_OFF` | `false` | `true` makes "on" close and "off" open |
 | `INVERT_MOTOR_DIRECTION` | `false` | Reverses rotation if the curtain moves the wrong way |
 | `DEFAULT_TOTAL_STEPS` | `20000` | Travel used until the first calibration |
-| `MOTOR_MAX_SPEED` / `MOTOR_ACCELERATION` | `800` / `400` | Speed in half-steps/s |
+| `MOTOR_MIN_SPEED` / `MOTOR_MAX_SPEED` | `150` / `800` | Speed range in half-steps/s for brightness 1% / 100% |
+| `DEFAULT_SPEED_PERCENT` | `100` | Speed used until the first brightness command |
+| `MOTOR_ACCELERATION` | `400` | Acceleration in half-steps/s² |
 | `CONFIG_AP_NAME` / `CONFIG_AP_PASSWORD` | `Curtain-Setup` / `curtain123` | Network used to set up WiFi |
 | `CPU_FREQ_MHZ` | `80` | CPU clock while working; 80 MHz is the lowest that keeps WiFi working |
 | `WIFI_POWER_SAVE` | `WIFI_PS_MIN_MODEM` | WiFi modem sleep mode (see Power consumption) |
@@ -100,7 +117,7 @@ as a build artifact.
 ## Calibrating with the button
 
 1. Put the curtain fully **closed** (or fully open).
-2. Press the button. The LED blinks and the motor runs toward the side
+2. Press the button. The LED blinks and the motor runs, at the saved speed, toward the side
    opposite the last saved state (if it was mostly closed, it opens; if mostly
    open, it closes).
 3. When the curtain reaches the end, press the button again. The counted
@@ -121,6 +138,7 @@ The ESP32 answers at `http://<esp32-ip>/` (the IP is printed on the serial monit
 |------|--------------|
 | `/status` | Current state as JSON |
 | `/open`, `/close`, `/stop` | Manual commands |
+| `/speed?value=40` | Sets the speed (1-100%), same as the Alexa brightness |
 | `/steps?value=12345` | Sets the travel without calibrating |
 | `/steps?value=12345&position=closed` | Sets the travel and where the curtain is now (`open` or `closed`) |
 

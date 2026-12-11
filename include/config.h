@@ -40,9 +40,15 @@
 // Reference: one 28BYJ-48 revolution is about 4096 half-steps.
 #define DEFAULT_TOTAL_STEPS 20000
 
-// Speed and acceleration in steps/second. A 28BYJ-48 at 5 V tends to
-// skip steps above ~1000 half-steps/s.
+// Speed range in half-steps/second. The Alexa brightness (1-100%) picks a
+// speed inside this range: 1% = MOTOR_MIN_SPEED, 100% = MOTOR_MAX_SPEED.
+// A 28BYJ-48 at 5 V tends to skip steps above ~1000 half-steps/s, and gets
+// weak (less torque) as it approaches that limit.
+#define MOTOR_MIN_SPEED 150.0
 #define MOTOR_MAX_SPEED 800.0
+// Speed used until the first time Alexa sets a brightness (1-100%).
+#define DEFAULT_SPEED_PERCENT 100
+// Acceleration in half-steps/second^2.
 #define MOTOR_ACCELERATION 400.0
 
 // Calibration safety limit: stops by itself past this many steps.

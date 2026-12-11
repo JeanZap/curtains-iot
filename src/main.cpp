@@ -37,6 +37,7 @@ EspalexaDevice *alexaDevice = nullptr;
 Mode mode = Mode::Idle;
 long totalSteps = DEFAULT_TOTAL_STEPS;
 int calibrationDir = 1;  // +1 = opening, -1 = closing
+uint8_t speedPercent = DEFAULT_SPEED_PERCENT;  // 1..100, set by Alexa brightness
 
 // ---------------------------------------------------------------------
 //  Power management
@@ -79,6 +80,7 @@ void setMode(Mode m) {
 
 void saveTotalSteps() { prefs.putLong("total", totalSteps); }
 void savePosition() { prefs.putLong("pos", stepper.currentPosition()); }
+void saveSpeed() { prefs.putUChar("speed", speedPercent); }
 
 void loadState() {
   prefs.begin("curtain", false);
@@ -86,22 +88,49 @@ void loadState() {
   if (totalSteps <= 0) totalSteps = DEFAULT_TOTAL_STEPS;
   long pos = constrain((long)prefs.getLong("pos", 0), 0L, totalSteps);
   stepper.setCurrentPosition(pos);
-  Serial.printf("[state] total steps=%ld position=%ld\n", totalSteps, pos);
+  speedPercent = constrain(prefs.getUChar("speed", DEFAULT_SPEED_PERCENT), 1, 100);
+  Serial.printf("[state] total steps=%ld position=%ld speed=%u%%\n", totalSteps, pos,
+                speedPercent);
 }
 
 // ---------------------------------------------------------------------
 //  Motor
 // ---------------------------------------------------------------------
 
-// Open fraction (0.0 = closed, 1.0 = open) <-> Alexa value (0..255).
-uint8_t alexaValueForPosition(long pos) {
-  float openFraction = (float)pos / (float)totalSteps;
-  float onFraction = INVERT_ON_OFF ? 1.0f - openFraction : openFraction;
-  return (uint8_t)roundf(constrain(onFraction, 0.0f, 1.0f) * 255.0f);
+// Speed percent (1..100) -> steps/second.
+float stepsPerSecond() {
+  return MOTOR_MIN_SPEED + (MOTOR_MAX_SPEED - MOTOR_MIN_SPEED) * (speedPercent - 1) / 99.0f;
 }
 
+// Speed percent (1..100) <-> Alexa brightness (1..255).
+uint8_t alexaValueForSpeed() { return (uint8_t)constrain(lroundf(speedPercent * 2.55f), 1L, 255L); }
+uint8_t speedPercentForValue(uint8_t v) { return (uint8_t)constrain(lroundf(v / 2.55f), 1L, 100L); }
+
+// Applies a new speed. Safe while moving: AccelStepper adjusts on the fly.
+void setSpeedPercent(uint8_t pct) {
+  pct = constrain(pct, (uint8_t)1, (uint8_t)100);
+  if (pct == speedPercent) return;
+  speedPercent = pct;
+  stepper.setMaxSpeed(stepsPerSecond());
+  if (mode == Mode::Calibrating) {
+    stepper.setSpeed(calibrationDir * stepsPerSecond());
+  }
+  saveSpeed();
+  Serial.printf("[motor] speed %u%% = %.0f steps/s\n", speedPercent, stepsPerSecond());
+}
+
+// Alexa sees "off" only when the curtain sits fully at the "off" end
+// (closed, or open if INVERT_ON_OFF). Anywhere else it is "on".
+bool alexaOnForPosition(long pos) {
+  long offEnd = INVERT_ON_OFF ? totalSteps : 0;
+  return pos != offEnd;
+}
+
+// Reports on/off from the curtain position and brightness from the speed.
 void syncAlexa() {
-  if (alexaDevice) alexaDevice->setValue(alexaValueForPosition(stepper.currentPosition()));
+  if (!alexaDevice) return;
+  alexaDevice->setValue(alexaValueForSpeed());  // also stored as "last" brightness
+  if (!alexaOnForPosition(stepper.currentPosition())) alexaDevice->setValue(0);
 }
 
 void moveTo(long target) {
@@ -143,7 +172,7 @@ void startCalibration() {
   calibrationDir = (stepper.currentPosition() * 2 >= totalSteps) ? -1 : 1;
   calibrationStart = stepper.currentPosition();
   stepper.enableOutputs();
-  stepper.setSpeed(calibrationDir * MOTOR_MAX_SPEED);
+  stepper.setSpeed(calibrationDir * stepsPerSecond());
   setMode(Mode::Calibrating);
   Serial.printf("[calibration] started, %s. Press the button again at the end of travel.\n",
                 calibrationDir > 0 ? "opening" : "closing");
@@ -217,13 +246,40 @@ void handleButton() {
 //  Alexa and HTTP
 // ---------------------------------------------------------------------
 
-// Called by Alexa: "turn on", "turn off" or "set curtain to 50%".
+void moveToOnEnd() { if (INVERT_ON_OFF) closeCurtain(); else openCurtain(); }
+void moveToOffEnd() { if (INVERT_ON_OFF) openCurtain(); else closeCurtain(); }
+
+// Called by Alexa.
+// - "turn on" / "turn off": moves to the matching end at the saved speed.
+// - "set curtain to 40%": only changes the speed (also while moving). It never
+//   starts a move: Alexa often sends "on" together with the brightness, so the
+//   two cannot be told apart, and a speed change moving the curtain would be
+//   surprising. Alexa is then told the on/off state it had before.
 void onAlexa(EspalexaDevice *d) {
   if (!d) return;
-  float onFraction = d->getValue() / 255.0f;  // 0 when off
-  float openFraction = INVERT_ON_OFF ? 1.0f - onFraction : onFraction;
-  Serial.printf("[alexa] value=%u -> %.0f%% open\n", d->getValue(), openFraction * 100);
-  moveTo(lroundf(openFraction * totalSteps));
+  switch (d->getLastChangedProperty()) {
+    case EspalexaDeviceProperty::off:
+      Serial.println("[alexa] off");
+      moveToOffEnd();
+      break;
+    case EspalexaDeviceProperty::on:
+      Serial.println("[alexa] on");
+      setSpeedPercent(speedPercentForValue(d->getLastValue()));
+      moveToOnEnd();
+      break;
+    case EspalexaDeviceProperty::bri:
+      Serial.printf("[alexa] brightness %u\n", d->getValue());
+      setSpeedPercent(speedPercentForValue(d->getValue()));
+      break;
+    default:
+      break;
+  }
+  // Report the real state: on/off follows the curtain (or the move just
+  // started), brightness follows the speed.
+  bool on = mode == Mode::Moving ? alexaOnForPosition(stepper.targetPosition())
+                                 : alexaOnForPosition(stepper.currentPosition());
+  d->setValue(alexaValueForSpeed());
+  if (!on) d->setValue(0);
 }
 
 const char *modeName() {
@@ -235,13 +291,13 @@ const char *modeName() {
 }
 
 void sendStatus() {
-  char json[200];
+  char json[256];
   snprintf(json, sizeof(json),
            "{\"mode\":\"%s\",\"position\":%ld,\"total_steps\":%ld,\"open_pct\":%ld,"
-           "\"invert_on_off\":%s}",
+           "\"speed_pct\":%u,\"steps_per_s\":%ld,\"invert_on_off\":%s}",
            modeName(), stepper.currentPosition(), totalSteps,
-           lroundf(100.0f * stepper.currentPosition() / totalSteps),
-           INVERT_ON_OFF ? "true" : "false");
+           lroundf(100.0f * stepper.currentPosition() / totalSteps), speedPercent,
+           lroundf(stepsPerSecond()), INVERT_ON_OFF ? "true" : "false");
   server.send(200, "application/json", json);
 }
 
@@ -252,6 +308,17 @@ void setupHttp() {
   server.on("/stop", HTTP_GET, [] {
     if (mode == Mode::Calibrating) finishCalibration();
     else if (mode == Mode::Moving) stopMotor();
+    sendStatus();
+  });
+  // /speed?value=40 sets the speed (1-100%), same as the Alexa brightness.
+  server.on("/speed", HTTP_GET, [] {
+    long v = server.arg("value").toInt();
+    if (v < 1 || v > 100) {
+      server.send(400, "text/plain", "Use /speed?value=N with N from 1 to 100.\n");
+      return;
+    }
+    setSpeedPercent((uint8_t)v);
+    syncAlexa();
     sendStatus();
   });
   // /steps?value=12345 sets the total travel without calibrating.
@@ -292,10 +359,10 @@ void setup() {
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, LOW);
 
-  stepper.setMaxSpeed(MOTOR_MAX_SPEED);
   stepper.setAcceleration(MOTOR_ACCELERATION);
   stepper.disableOutputs();  // coils off while idle (keeps the motor cool)
   loadState();
+  stepper.setMaxSpeed(stepsPerSecond());
 
   WiFiManager wm;
   wm.setConfigPortalTimeout(300);
@@ -317,8 +384,9 @@ void setup() {
     }
   });
   alexaDevice = new EspalexaDevice(ALEXA_DEVICE_NAME, onAlexa, EspalexaDeviceType::dimmable,
-                                   alexaValueForPosition(stepper.currentPosition()));
+                                   alexaValueForSpeed());
   espalexa.addDevice(alexaDevice);
+  syncAlexa();
   espalexa.begin(&server);  // also calls server.begin()
 }
 
