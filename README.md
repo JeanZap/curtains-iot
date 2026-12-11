@@ -3,9 +3,10 @@
 Firmware for an ESP32 (30-pin DevKit) that opens and closes a curtain with a
 28BYJ-48 stepper motor and ULN2003 driver, controlled by Alexa.
 
-- **"Alexa, turn on curtain"** opens it; **"Alexa, turn off curtain"** closes it.
-- **"Alexa, set curtain to 30%"** sets the opening/closing speed (1% = slowest,
-  100% = fastest). It does not move the curtain; the next on/off uses it.
+- **"Alexa, open the curtain"** / **"Alexa, close the curtain"** (or turn
+  on / turn off) moves it to that end.
+- **"Alexa, set the curtain to 30%"** moves it to 30% open (0% = closed,
+  100% = open).
 - A feature toggle (`INVERT_ON_OFF`) swaps on and off.
 - The travel (number of steps) is calibrated with a button and saved in the
   ESP32's flash, together with the current position and the speed, so they
@@ -13,27 +14,38 @@ Firmware for an ESP32 (30-pin DevKit) that opens and closes a curtain with a
 
 ## How Alexa sees the device
 
-The firmware uses [Espalexa](https://github.com/Aircoookie/Espalexa), which
-makes the ESP32 pose as a Philips Hue bulb on the local network. No account,
-cloud or skill is needed: the Echo only has to be on the same WiFi network.
+The firmware uses [Sinric Pro](https://sinric.pro), a cloud service with its
+own Alexa skill (the free plan covers 3 devices). The ESP32 keeps a connection
+to the Sinric Pro server, so Alexa does not need to find it on the local
+network: no multicast, router settings or specific Echo model involved.
 
-Because it is a dimmable "light", it has a brightness on top of on/off. The
-firmware uses the brightness as the motor speed:
+The curtain is a Sinric Pro **Blinds** device:
 
-- **On / off** moves the curtain to the matching end (open / closed, swapped by
-  `INVERT_ON_OFF`) at the saved speed.
-- **Brightness** maps 1-100% to `MOTOR_MIN_SPEED`..`MOTOR_MAX_SPEED` and is
-  saved. Changing it while the curtain moves changes the speed on the fly.
-- Changing the brightness **never starts a move**. When the "light" is off,
-  Alexa sends "turn on" together with the new brightness, and the firmware
-  cannot tell that apart from a plain speed change, so it treats both as a
-  speed change only. It then reports the real on/off state back to Alexa.
-- Alexa shows the device as off only while the curtain is fully at the "off"
-  end (closed by default); stopped anywhere else, it shows as on.
+- **On / off** moves to the matching end (open / closed, swapped by
+  `INVERT_ON_OFF`).
+- **Position 0-100%** moves to that opening; relative changes ("open the
+  curtain a bit more") work too.
+- When the motor stops, the firmware reports the real position back, so the
+  Alexa app shows where the curtain is.
+- The motor speed is set in the browser with `/speed` and saved.
 
-In the Alexa app you can create routines such as
-"Alexa, open the curtain" → turn on Curtain. Keep the device type as a light:
-changing it to "Plug" or "Switch" hides the brightness (speed) control.
+### Setting up Sinric Pro
+
+1. Create a free account at [sinric.pro](https://sinric.pro) (or in the
+   Sinric Pro app).
+2. **Devices > Add device**: name it as you will say it to Alexa (for
+   example "Cortina"), type **Blinds**, and save. Copy its **Device ID**.
+3. **Credentials**: copy the **App Key** and **App Secret**.
+4. Flash the firmware. When the Sinric Pro credentials are missing, the
+   ESP32 opens the `Curtain-Setup` network (password `curtain123`) even if
+   WiFi is already saved. Connect to it from your phone, open
+   **Configure WiFi**, pick your network, and fill in App Key, App Secret and
+   Device ID at the bottom of the page.
+5. In the Alexa app: **Skills**, search for **Sinric Pro**, enable it and log
+   in with the Sinric Pro account. Alexa then discovers the curtain.
+
+To change the credentials later, hold the button for 10 seconds: WiFi is
+erased and the portal opens again with the saved values filled in.
 
 ## 3D-printed parts
 
@@ -73,12 +85,11 @@ Everything lives in [`include/config.h`](include/config.h):
 
 | Option | Default | What it does |
 |--------|---------|--------------|
-| `ALEXA_DEVICE_NAME` | `"Cortina"` | Name you say to Alexa |
 | `INVERT_ON_OFF` | `false` | `true` makes "on" close and "off" open |
 | `INVERT_MOTOR_DIRECTION` | `false` | Reverses rotation if the curtain moves the wrong way |
 | `DEFAULT_TOTAL_STEPS` | `20000` | Travel used until the first calibration |
-| `MOTOR_MIN_SPEED` / `MOTOR_MAX_SPEED` | `150` / `800` | Speed range in half-steps/s for brightness 1% / 100% |
-| `DEFAULT_SPEED_PERCENT` | `100` | Speed used until the first brightness command |
+| `MOTOR_MIN_SPEED` / `MOTOR_MAX_SPEED` | `150` / `800` | Speed range in half-steps/s for `/speed` 1% / 100% |
+| `DEFAULT_SPEED_PERCENT` | `100` | Speed used until one is set with `/speed` |
 | `MOTOR_ACCELERATION` | `400` | Acceleration in half-steps/s² |
 | `CONFIG_AP_NAME` / `CONFIG_AP_PASSWORD` | `Curtain-Setup` / `curtain123` | Network used to set up WiFi |
 | `CPU_FREQ_MHZ` | `80` | CPU clock while working; 80 MHz is the lowest that keeps WiFi working |
@@ -107,13 +118,13 @@ as a build artifact.
 
 ## First use
 
-1. **WiFi:** on first boot the ESP32 creates the `Curtain-Setup` network
-   (password `curtain123`). Connect from your phone, pick your network and
-   enter its password.
-2. **Alexa:** within 5 minutes of power-up, say "Alexa, discover devices"
-   (or use the app). The curtain should show up under the name from
-   `ALEXA_DEVICE_NAME`. If the 5 minutes are over, open `/discover` in a
-   browser first. See [Alexa does not find the curtain](#alexa-does-not-find-the-curtain).
+1. **WiFi and Sinric Pro:** on first boot the ESP32 creates the
+   `Curtain-Setup` network (password `curtain123`). Connect from your phone,
+   pick your network, enter its password and the Sinric Pro credentials (see
+   [Setting up Sinric Pro](#setting-up-sinric-pro)).
+2. **Alexa:** enable the Sinric Pro skill. The curtain shows up under the
+   name given in the Sinric Pro portal. The serial monitor prints
+   `[sinric] connected` once the ESP32 reaches the server.
 3. **Calibration:** see below.
 
 ## Calibrating with the button
@@ -138,10 +149,9 @@ The ESP32 answers at `http://<esp32-ip>/` (the IP is printed on the serial monit
 
 | Path | What it does |
 |------|--------------|
-| `/status` | Current state as JSON |
+| `/status` | Current state as JSON (includes the Sinric Pro connection) |
 | `/open`, `/close`, `/stop` | Manual commands |
-| `/speed?value=40` | Sets the speed (1-100%), same as the Alexa brightness |
-| `/discover` | Keeps WiFi fully awake for 5 minutes so Alexa can find the device (`/discover?seconds=600` for longer) |
+| `/speed?value=40` | Sets the speed (1-100%) |
 | `/steps?value=12345` | Sets the travel without calibrating |
 | `/steps?value=12345&position=closed` | Sets the travel and where the curtain is now (`open` or `closed`) |
 
@@ -169,49 +179,27 @@ regulator.
 Light sleep trade-offs:
 
 - Alexa commands can take a little longer to start.
-- Device discovery uses multicast, which a sleeping chip may miss. To avoid
-  that, the device stays fully awake for `DISCOVERY_WINDOW_S` (5 minutes)
-  after boot and after opening `/discover`.
 - A button press is noticed within `IDLE_LOOP_DELAY_MS` (100 ms by default).
 - If light sleep cannot be enabled, the serial monitor prints
   `[power] light sleep unavailable` and the device keeps working without it. Each open or close costs little in comparison: the motor
 draws about 240 mA for the length of the move.
 
-`WIFI_PS_MAX_MODEM` saves a bit more but may make Alexa discovery and commands
-slow or unreliable; test it before relying on it.
+`WIFI_PS_MAX_MODEM` saves a bit more but may make Alexa commands slow or drop
+the Sinric Pro connection; test it before relying on it.
 
 ## Alexa does not find the curtain
 
-Alexa finds the curtain the way it finds a Philips Hue bridge: the Echo sends
-an SSDP search (UDP multicast to 239.255.255.250:1900), the ESP32 answers, and
-the Echo then reads `http://<esp32-ip>/description.xml` and `/api/...` on
-port 80. Check, in this order:
-
-1. **Discovery window.** Open `http://<esp32-ip>/discover`, then say
-   "Alexa, discover devices" within 5 minutes.
-2. **Serial monitor** (115200 baud, `ALEXA_DEBUG_LOG` on):
-   - `[alexa] FAILED to join SSDP multicast` - firmware/network problem.
-   - Nothing after "discover devices" - the Echo's search never reached
-     the ESP32 (network, see below).
-   - `Got UDP!` and `Responding search req...` but no `[http] GET /api...`
-     line - the ESP32 answered but the Echo did not follow up; usually an
-     Echo model that does not support local Hue discovery.
-   - `[http] GET /api/...` lines - discovery worked on the network side; try
-     the Alexa app (Devices > + > Add device > Other > Discover devices).
-3. **Network:** Echo and ESP32 on the same network and subnet (not a guest
-   network), "AP/client isolation" off on the router, multicast/IGMP snooping
-   not blocking SSDP. A mesh or a dual-band router with separate 2.4/5 GHz
-   names can also split them.
-4. **Echo model:** local discovery needs an Echo that can act as a Hue
-   bridge controller (it has worked on Echo Dot 2nd-4th gen and Echo with a
-   built-in hub). Some newer or smaller models do not discover emulated Hue
-   devices at all. In that case the fix is a cloud skill (e.g. Sinric Pro)
-   instead of Espalexa.
-5. **Device name:** use a name with no special characters, and if a device
-   with the same name was added earlier, delete it in the Alexa app first.
+- Serial monitor shows `[sinric] no credentials`: hold the button for 10 s
+  and fill in App Key, App Secret and Device ID in the portal.
+- `/status` shows `"sinric":"offline"`: the ESP32 cannot reach the Sinric Pro
+  server; check the internet connection and the credentials. The serial
+  monitor prints the library's error when the App Key or Secret is invalid.
+- Connected but not in Alexa: check that the Sinric Pro skill is enabled with
+  the same account, then ask "Alexa, discover devices".
 
 ## Known limitations
 
 - The 28BYJ-48 has no end-stop sensor: if power drops while the motor is
   running, the saved position is where the move started. Recalibrate then.
-- Alexa must be on the same local network as the ESP32.
+- Alexa control needs internet access (Sinric Pro is a cloud service). The
+  browser controls keep working on the local network without it.

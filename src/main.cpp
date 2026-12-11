@@ -1,18 +1,16 @@
-// Automated curtain: ESP32 + 28BYJ-48/ULN2003, controlled by Alexa.
+// Automated curtain: ESP32 + 28BYJ-48/ULN2003, controlled by Alexa through
+// Sinric Pro (cloud skill, so no local discovery is needed).
 //
 // Internal convention: position 0 = fully CLOSED,
 //                      position totalSteps = fully OPEN.
 
 #include "config.h"
 
-#if ALEXA_DEBUG_LOG
-#define ESPALEXA_DEBUG  // the library then logs SSDP searches and API calls
-#endif
-
 #include <Arduino.h>
 #include <AccelStepper.h>
-#include <Espalexa.h>
 #include <Preferences.h>
+#include <SinricPro.h>
+#include <SinricProBlinds.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
@@ -35,13 +33,15 @@ AccelStepper stepper(AccelStepper::HALF4WIRE, PIN_IN1, PIN_IN3, PIN_IN2, PIN_IN4
 
 Preferences prefs;
 WebServer server(80);
-Espalexa espalexa;
-EspalexaDevice *alexaDevice = nullptr;
+
+// Sinric Pro credentials, typed in the WiFi setup portal and kept in NVS.
+String sinricAppKey, sinricAppSecret, sinricDeviceId;
+bool sinricReady = false;
 
 Mode mode = Mode::Idle;
 long totalSteps = DEFAULT_TOTAL_STEPS;
 int calibrationDir = 1;  // +1 = opening, -1 = closing
-uint8_t speedPercent = DEFAULT_SPEED_PERCENT;  // 1..100, set by Alexa brightness
+uint8_t speedPercent = DEFAULT_SPEED_PERCENT;  // 1..100, set with /speed
 
 // ---------------------------------------------------------------------
 //  Power management
@@ -52,7 +52,6 @@ uint8_t speedPercent = DEFAULT_SPEED_PERCENT;  // 1..100, set by Alexa brightnes
 
 esp_pm_lock_handle_t motorPmLock = nullptr;
 bool motorPmLockHeld = false;
-esp_pm_lock_handle_t discoveryPmLock = nullptr;
 
 void setupPowerManagement() {
 #if ENABLE_LIGHT_SLEEP
@@ -63,7 +62,6 @@ void setupPowerManagement() {
   esp_err_t err = esp_pm_configure(&pm);
   if (err == ESP_OK) {
     esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "motor", &motorPmLock);
-    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "discovery", &discoveryPmLock);
     Serial.println("[power] automatic light sleep on");
   } else {
     Serial.printf("[power] light sleep unavailable (%s)\n", esp_err_to_name(err));
@@ -78,37 +76,6 @@ void setMode(Mode m) {
   if (needAwake) esp_pm_lock_acquire(motorPmLock);
   else esp_pm_lock_release(motorPmLock);
   motorPmLockHeld = needAwake;
-}
-
-// Discovery window: Alexa finds devices with SSDP multicast (UDP port 1900).
-// A sleeping radio only hears multicast at some router beacons and often
-// misses it, so for a while the radio (no modem sleep) and the CPU (no light
-// sleep) stay fully awake. Costs more power, so it closes by itself.
-bool discoveryAwake = false;
-unsigned long discoveryUntil = 0;
-
-void openDiscoveryWindow(unsigned long seconds) {
-  if (seconds == 0) return;
-  discoveryUntil = millis() + seconds * 1000UL;
-  if (!discoveryAwake) {
-    discoveryAwake = true;
-    if (discoveryPmLock) esp_pm_lock_acquire(discoveryPmLock);
-    WiFi.setSleep(WIFI_PS_NONE);
-  }
-  Serial.printf("[alexa] discovery window open for %lu s: say \"Alexa, discover devices\" now\n",
-                seconds);
-}
-
-void updateDiscoveryWindow() {
-  if (!discoveryAwake || (long)(millis() - discoveryUntil) < 0) return;
-  discoveryAwake = false;
-  WiFi.setSleep(WIFI_POWER_SAVE);
-  if (discoveryPmLock) esp_pm_lock_release(discoveryPmLock);
-  Serial.println("[alexa] discovery window closed, power saving back on");
-}
-
-long discoverySecondsLeft() {
-  return discoveryAwake ? (long)(discoveryUntil - millis()) / 1000 : 0;
 }
 
 // ---------------------------------------------------------------------
@@ -126,6 +93,9 @@ void loadState() {
   long pos = constrain((long)prefs.getLong("pos", 0), 0L, totalSteps);
   stepper.setCurrentPosition(pos);
   speedPercent = constrain(prefs.getUChar("speed", DEFAULT_SPEED_PERCENT), 1, 100);
+  sinricAppKey = prefs.getString("sp_key", "");
+  sinricAppSecret = prefs.getString("sp_secret", "");
+  sinricDeviceId = prefs.getString("sp_device", "");
   Serial.printf("[state] total steps=%ld position=%ld speed=%u%%\n", totalSteps, pos,
                 speedPercent);
 }
@@ -139,9 +109,9 @@ float stepsPerSecond() {
   return MOTOR_MIN_SPEED + (MOTOR_MAX_SPEED - MOTOR_MIN_SPEED) * (speedPercent - 1) / 99.0f;
 }
 
-// Speed percent (1..100) <-> Alexa brightness (1..255).
-uint8_t alexaValueForSpeed() { return (uint8_t)constrain(lroundf(speedPercent * 2.55f), 1L, 255L); }
-uint8_t speedPercentForValue(uint8_t v) { return (uint8_t)constrain(lroundf(v / 2.55f), 1L, 100L); }
+// Position <-> percent open (0 = closed, 100 = open).
+int openPercent(long pos) { return (int)constrain(lroundf(100.0f * pos / totalSteps), 0L, 100L); }
+long stepsForPercent(int pct) { return lroundf(totalSteps * constrain(pct, 0, 100) / 100.0f); }
 
 // Applies a new speed. Safe while moving: AccelStepper adjusts on the fly.
 void setSpeedPercent(uint8_t pct) {
@@ -156,18 +126,21 @@ void setSpeedPercent(uint8_t pct) {
   Serial.printf("[motor] speed %u%% = %.0f steps/s\n", speedPercent, stepsPerSecond());
 }
 
-// Alexa sees "off" only when the curtain sits fully at the "off" end
+// Alexa shows the curtain as "off" only while it sits fully at the "off" end
 // (closed, or open if INVERT_ON_OFF). Anywhere else it is "on".
 bool alexaOnForPosition(long pos) {
   long offEnd = INVERT_ON_OFF ? totalSteps : 0;
   return pos != offEnd;
 }
 
-// Reports on/off from the curtain position and brightness from the speed.
+// Reports the real position and on/off state to Sinric Pro (and Alexa).
+// Called only when the motor stops, which stays well inside the event limits.
 void syncAlexa() {
-  if (!alexaDevice) return;
-  alexaDevice->setValue(alexaValueForSpeed());  // also stored as "last" brightness
-  if (!alexaOnForPosition(stepper.currentPosition())) alexaDevice->setValue(0);
+  if (!sinricReady || !SinricPro.isConnected()) return;
+  SinricProBlinds &blinds = SinricPro[sinricDeviceId];
+  long pos = stepper.currentPosition();
+  blinds.sendRangeValueEvent(openPercent(pos));
+  blinds.sendPowerStateEvent(alexaOnForPosition(pos));
 }
 
 void moveTo(long target) {
@@ -286,37 +259,52 @@ void handleButton() {
 void moveToOnEnd() { if (INVERT_ON_OFF) closeCurtain(); else openCurtain(); }
 void moveToOffEnd() { if (INVERT_ON_OFF) openCurtain(); else closeCurtain(); }
 
-// Called by Alexa.
-// - "turn on" / "turn off": moves to the matching end at the saved speed.
-// - "set curtain to 40%": only changes the speed (also while moving). It never
-//   starts a move: Alexa often sends "on" together with the brightness, so the
-//   two cannot be told apart, and a speed change moving the curtain would be
-//   surprising. Alexa is then told the on/off state it had before.
-void onAlexa(EspalexaDevice *d) {
-  if (!d) return;
-  switch (d->getLastChangedProperty()) {
-    case EspalexaDeviceProperty::off:
-      Serial.println("[alexa] off");
-      moveToOffEnd();
-      break;
-    case EspalexaDeviceProperty::on:
-      Serial.println("[alexa] on");
-      setSpeedPercent(speedPercentForValue(d->getLastValue()));
-      moveToOnEnd();
-      break;
-    case EspalexaDeviceProperty::bri:
-      Serial.printf("[alexa] brightness %u\n", d->getValue());
-      setSpeedPercent(speedPercentForValue(d->getValue()));
-      break;
-    default:
-      break;
+// "Alexa, open/close the curtain" or "turn on/off": moves to that end.
+bool onPowerState(const String &, bool &state) {
+  Serial.printf("[alexa] power %s\n", state ? "on" : "off");
+  if (mode == Mode::Calibrating) return false;
+  if (state) moveToOnEnd();
+  else moveToOffEnd();
+  return true;
+}
+
+// "Alexa, set the curtain to 40%": 0 = closed, 100 = open.
+bool onRangeValue(const String &, int &position) {
+  position = constrain(position, 0, 100);
+  Serial.printf("[alexa] position %d%%\n", position);
+  if (mode == Mode::Calibrating) return false;
+  moveTo(stepsForPercent(position));
+  return true;
+}
+
+// "Alexa, open the curtain a bit more": relative change in percent.
+bool onAdjustRangeValue(const String &, int &delta) {
+  long from = mode == Mode::Moving ? stepper.targetPosition() : stepper.currentPosition();
+  int position = constrain(openPercent(from) + delta, 0, 100);
+  Serial.printf("[alexa] adjust %+d%% -> %d%%\n", delta, position);
+  if (mode == Mode::Calibrating) return false;
+  moveTo(stepsForPercent(position));
+  delta = position;  // Sinric expects the new absolute value back
+  return true;
+}
+
+void setupSinricPro() {
+  if (sinricAppKey.isEmpty() || sinricAppSecret.isEmpty() || sinricDeviceId.isEmpty()) {
+    Serial.println("[sinric] no credentials: hold the button 10 s and fill them in the portal");
+    return;
   }
-  // Report the real state: on/off follows the curtain (or the move just
-  // started), brightness follows the speed.
-  bool on = mode == Mode::Moving ? alexaOnForPosition(stepper.targetPosition())
-                                 : alexaOnForPosition(stepper.currentPosition());
-  d->setValue(alexaValueForSpeed());
-  if (!on) d->setValue(0);
+  SinricProBlinds &blinds = SinricPro[sinricDeviceId];
+  blinds.onPowerState(onPowerState);
+  blinds.onRangeValue(onRangeValue);
+  blinds.onAdjustRangeValue(onAdjustRangeValue);
+  SinricPro.onConnected([] {
+    Serial.println("[sinric] connected");
+    syncAlexa();
+  });
+  SinricPro.onDisconnected([] { Serial.println("[sinric] disconnected"); });
+  SinricPro.restoreDeviceStates(false);  // never move the curtain on boot
+  SinricPro.begin(sinricAppKey, sinricAppSecret);
+  sinricReady = true;
 }
 
 const char *modeName() {
@@ -332,11 +320,11 @@ void sendStatus() {
   snprintf(json, sizeof(json),
            "{\"mode\":\"%s\",\"position\":%ld,\"total_steps\":%ld,\"open_pct\":%ld,"
            "\"speed_pct\":%u,\"steps_per_s\":%ld,\"invert_on_off\":%s,"
-           "\"discovery_s\":%ld}",
+           "\"sinric\":\"%s\"}",
            modeName(), stepper.currentPosition(), totalSteps,
            lroundf(100.0f * stepper.currentPosition() / totalSteps), speedPercent,
            lroundf(stepsPerSecond()), INVERT_ON_OFF ? "true" : "false",
-           discoverySecondsLeft());
+           !sinricReady ? "not configured" : SinricPro.isConnected() ? "connected" : "offline");
   server.send(200, "application/json", json);
 }
 
@@ -349,7 +337,7 @@ void setupHttp() {
     else if (mode == Mode::Moving) stopMotor();
     sendStatus();
   });
-  // /speed?value=40 sets the speed (1-100%), same as the Alexa brightness.
+  // /speed?value=40 sets the speed (1-100%).
   server.on("/speed", HTTP_GET, [] {
     long v = server.arg("value").toInt();
     if (v < 1 || v > 100) {
@@ -357,14 +345,6 @@ void setupHttp() {
       return;
     }
     setSpeedPercent((uint8_t)v);
-    syncAlexa();
-    sendStatus();
-  });
-  // /discover keeps the device fully awake so Alexa can find it.
-  // /discover?seconds=600 picks the length (default DISCOVERY_WINDOW_S).
-  server.on("/discover", HTTP_GET, [] {
-    long s = server.hasArg("seconds") ? server.arg("seconds").toInt() : DISCOVERY_WINDOW_S;
-    openDiscoveryWindow((unsigned long)constrain(s, 10L, 3600L));
     sendStatus();
   });
   // /steps?value=12345 sets the total travel without calibrating.
@@ -410,10 +390,40 @@ void setup() {
   loadState();
   stepper.setMaxSpeed(stepsPerSecond());
 
+  // WiFi setup portal. It also asks for the Sinric Pro credentials, and opens
+  // by itself when they are missing even if WiFi is already saved.
   WiFiManager wm;
   wm.setConfigPortalTimeout(300);
+  WiFiManagerParameter keyParam("sp_key", "Sinric Pro App Key", sinricAppKey.c_str(), 40);
+  WiFiManagerParameter secretParam("sp_secret", "Sinric Pro App Secret",
+                                   sinricAppSecret.c_str(), 80);
+  WiFiManagerParameter deviceParam("sp_device", "Sinric Pro Device ID (Blinds)",
+                                   sinricDeviceId.c_str(), 30);
+  wm.addParameter(&keyParam);
+  wm.addParameter(&secretParam);
+  wm.addParameter(&deviceParam);
   WiFi.setHostname("curtain");
-  if (!wm.autoConnect(CONFIG_AP_NAME, CONFIG_AP_PASSWORD)) {
+  bool haveSinric = !sinricAppKey.isEmpty() && !sinricAppSecret.isEmpty() &&
+                    !sinricDeviceId.isEmpty();
+  if (!haveSinric) Serial.println("[wifi] Sinric Pro credentials missing, opening the portal");
+  bool connected = haveSinric ? wm.autoConnect(CONFIG_AP_NAME, CONFIG_AP_PASSWORD)
+                              : wm.startConfigPortal(CONFIG_AP_NAME, CONFIG_AP_PASSWORD);
+  // Portal closed without credentials: still join the saved WiFi so the
+  // browser controls keep working.
+  if (!connected) connected = wm.autoConnect(CONFIG_AP_NAME, CONFIG_AP_PASSWORD);
+  // Keep whatever was typed in the portal (fields are prefilled, so unchanged
+  // values are simply written again).
+  String key = String(keyParam.getValue()), secret = String(secretParam.getValue()),
+         device = String(deviceParam.getValue());
+  key.trim(); secret.trim(); device.trim();
+  if (key != sinricAppKey || secret != sinricAppSecret || device != sinricDeviceId) {
+    sinricAppKey = key; sinricAppSecret = secret; sinricDeviceId = device;
+    prefs.putString("sp_key", key);
+    prefs.putString("sp_secret", secret);
+    prefs.putString("sp_device", device);
+    Serial.println("[sinric] credentials saved");
+  }
+  if (!connected && WiFi.status() != WL_CONNECTED) {
     Serial.println("[wifi] not connected, restarting");
     ESP.restart();
   }
@@ -422,26 +432,8 @@ void setup() {
   Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
 
   setupHttp();
-  // Routes that are not ours go to the Alexa API (as in the library's
-  // EspalexaWithWebServer example).
-  server.onNotFound([] {
-    Serial.printf("[http] %s %s from %s\n", server.method() == HTTP_GET ? "GET" : "PUT/POST",
-                  server.uri().c_str(), server.client().remoteIP().toString().c_str());
-    if (!espalexa.handleAlexaApiCall(server.uri(), server.arg("plain"))) {
-      server.send(404, "text/plain", "Not found");
-    }
-  });
-  alexaDevice = new EspalexaDevice(ALEXA_DEVICE_NAME, onAlexa, EspalexaDeviceType::dimmable,
-                                   alexaValueForSpeed());
-  espalexa.addDevice(alexaDevice);
-  syncAlexa();
-  // Also calls server.begin() and joins the SSDP multicast group.
-  if (espalexa.begin(&server)) {
-    Serial.println("[alexa] ready (Hue emulation on port 80, SSDP on UDP 1900)");
-  } else {
-    Serial.println("[alexa] FAILED to join SSDP multicast: Alexa cannot discover the device");
-  }
-  openDiscoveryWindow(DISCOVERY_WINDOW_S);
+  server.begin();
+  setupSinricPro();
 }
 
 unsigned long lastBlink = 0;
@@ -473,11 +465,10 @@ void loop() {
   }
 
   handleButton();
-  espalexa.loop();
-  updateDiscoveryWindow();
+  server.handleClient();
+  if (sinricReady) SinricPro.handle();
 
   // While stopped, yield so the CPU can idle (or light sleep). Never while the
-  // motor runs: it needs run()/runSpeed() called as often as possible. During
-  // the discovery window, poll often so no SSDP search waits in the queue.
-  if (mode == Mode::Idle) delay(discoveryAwake ? 5 : IDLE_LOOP_DELAY_MS);
+  // motor runs: it needs run()/runSpeed() called as often as possible.
+  if (mode == Mode::Idle) delay(IDLE_LOOP_DELAY_MS);
 }

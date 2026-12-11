@@ -4,9 +4,9 @@
 //  Curtain configuration. Change values here and flash the firmware again.
 // =====================================================================
 
-// Device name as Alexa hears it ("Alexa, turn on <name>").
-// Use a word that matches your Alexa language.
-#define ALEXA_DEVICE_NAME "Cortina"
+// Alexa connects through Sinric Pro (https://sinric.pro). The device name
+// Alexa hears is set in the Sinric Pro portal, and the App Key, App Secret
+// and Device ID are typed in the WiFi setup portal (see README).
 
 // Temporary WiFi network created to set up WiFi (WiFiManager).
 #define CONFIG_AP_NAME "Curtain-Setup"
@@ -40,13 +40,13 @@
 // Reference: one 28BYJ-48 revolution is about 4096 half-steps.
 #define DEFAULT_TOTAL_STEPS 20000
 
-// Speed range in half-steps/second. The Alexa brightness (1-100%) picks a
-// speed inside this range: 1% = MOTOR_MIN_SPEED, 100% = MOTOR_MAX_SPEED.
+// Speed range in half-steps/second. The speed setting (/speed, 1-100%) picks
+// a speed inside this range: 1% = MOTOR_MIN_SPEED, 100% = MOTOR_MAX_SPEED.
 // A 28BYJ-48 at 5 V tends to skip steps above ~1000 half-steps/s, and gets
 // weak (less torque) as it approaches that limit.
 #define MOTOR_MIN_SPEED 150.0
 #define MOTOR_MAX_SPEED 800.0
-// Speed used until the first time Alexa sets a brightness (1-100%).
+// Speed used until one is set with /speed (1-100%).
 #define DEFAULT_SPEED_PERCENT 100
 // Acceleration in half-steps/second^2.
 #define MOTOR_ACCELERATION 400.0
@@ -76,28 +76,17 @@
 // WiFi power save mode:
 //   WIFI_PS_NONE      - radio always on (fastest, highest draw)
 //   WIFI_PS_MIN_MODEM - radio sleeps between router beacons (default)
-//   WIFI_PS_MAX_MODEM - sleeps longer; lowest draw, but Alexa discovery and
-//                       commands may get slow or flaky
+//   WIFI_PS_MAX_MODEM - sleeps longer; lowest draw, but Alexa commands may
+//                       get slow and the Sinric Pro connection may drop
 #define WIFI_POWER_SAVE WIFI_PS_MIN_MODEM
 
 // Automatic light sleep: while the motor is stopped the CPU sleeps between
 // WiFi beacons and wakes for button checks and network traffic. Cuts the
-// average draw a lot, but Alexa commands may take a moment longer and
-// discovery can need a retry. Needs the custom SDK build in platformio.ini.
+// average draw a lot, but Alexa commands may take a moment longer. Needs the custom SDK build in platformio.ini.
 #define ENABLE_LIGHT_SLEEP true
 
 // Lowest CPU clock (MHz) used by automatic frequency scaling. 40 = crystal.
 #define CPU_MIN_FREQ_MHZ 40
-
-// Alexa discovery window (seconds). For this long after boot (and after
-// opening /discover in a browser) the radio and CPU stay fully awake, so the
-// multicast discovery packets from the Echo are not missed. Say
-// "Alexa, discover devices" during this window. 0 disables it.
-#define DISCOVERY_WINDOW_S 300
-
-// Print Alexa discovery traffic (SSDP searches and API calls) on the serial
-// monitor at 115200 baud. Useful while setting up; set to false afterwards.
-#define ALEXA_DEBUG_LOG true
 
 // How long loop() sleeps between checks (ms) when the motor is stopped.
 // This is also how often the button is polled. Longer means deeper savings
